@@ -5,7 +5,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.session.aiohttp import AiohttpSession
 from config import Config
-from handlers import start, clients, connection, server_stats, requests, monitoring
+from handlers import start, clients, connection, server_stats, requests, monitoring, club, payments
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from tasks import check_expiring
 
@@ -21,6 +21,8 @@ async def main():
     session = AiohttpSession(proxy=proxy) if proxy else None
     bot = Bot(token=config.BOT_TOKEN, session=session) if session else Bot(token=config.BOT_TOKEN)
     dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(club.router)
+    dp.include_router(payments.router)
     dp.include_router(requests.router)
     dp.include_router(monitoring.router)
     dp.include_router(start.router)
