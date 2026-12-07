@@ -410,10 +410,7 @@ async def cb_reject(callback: CallbackQuery, config: Config):
         logger.warning("Payment %s: user notify failed: %s", pid, e)
 
 
-@router.message(Command("payments"))
-async def cmd_payments(message: Message, config: Config):
-    if message.from_user.id not in config.ADMIN_IDS:
-        return
+def payment_summary():
     with _db() as c:
         rows = c.execute("SELECT * FROM payments ORDER BY id DESC LIMIT 25").fetchall()
         total = c.execute(
@@ -432,7 +429,14 @@ async def cmd_payments(message: Message, config: Config):
         + ("\n".join(lines) if lines else "Платежей пока нет.")
         + "\n\n🟡 ждёт подтверждения · 🟢 продлено · 🔴 отклонён · ⚪ не оплачен · ⚫ отменён"
     )
-    await message.answer(text, parse_mode="HTML")
+    return text
+
+
+@router.message(Command("payments"))
+async def cmd_payments(message: Message, config: Config):
+    if message.from_user.id not in config.ADMIN_IDS:
+        return
+    await message.answer(payment_summary(), parse_mode="HTML")
 
 
 # ------------------------------------------------------------------ public commands

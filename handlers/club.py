@@ -142,24 +142,33 @@ async def cmd_club_test(message: Message, config: Config, command: CommandObject
         await message.answer(f"Sent to {target}")
 
 
-@router.message(Command("club_send"))
-async def cmd_club_send(message: Message, config: Config):
-    if message.from_user.id not in config.ADMIN_IDS:
-        return
-    inbounds = await _load_inbounds(config)
+async def broadcast_preview(config: Config, *, back_to=None):
+    inbounds = await load_inbounds(config)
     recipients = {_tg_of(c) for ib in inbounds for c in _parse_clients(ib)}
     recipients.discard(0)
     recipients -= set(config.ADMIN_IDS)
     b = InlineKeyboardBuilder()
     b.button(text=f"📨 Отправить ({len(recipients)})", callback_data="club:send_confirm")
-    b.button(text="❌ Отмена", callback_data="club:send_cancel")
+    b.button(text="◀️ Назад" if back_to else "❌ Отмена", callback_data=back_to or "club:send_cancel")
     b.adjust(1)
-    await message.answer(
+    return (
         f"Рассылка объявления о клубе.\n\n"
         f"Получателей (уникальных Telegram ID, без админов): <b>{len(recipients)}</b>\n"
         f"Проверить вид сообщения: /club_test",
-        reply_markup=b.as_markup(), parse_mode="HTML",
+        b.as_markup(),
     )
+
+
+@router.message(Command("club_send"))
+async def cmd_club_send(message: Message, config: Config):
+    if message.from_user.id not in config.ADMIN_IDS:
+        return
+    try:
+        text, markup = await broadcast_preview(config)
+    except RuntimeError:
+        await message.answer("Список получателей сейчас недоступен.")
+        return
+    await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "club:send_cancel")
@@ -204,7 +213,9 @@ async def cb_club_confirm(callback: CallbackQuery, config: Config):
         lines = "\n".join(f"• <code>{t}</code> — {r}" for t, r in failed)
         report += f"\n\nНе доставлено (бот заблокирован или не запущен):\n{lines}"
     logger.info("Club broadcast: %s ok, %s failed", ok, len(failed))
-    await callback.message.edit_text(report, parse_mode="HTML")
+    b = InlineKeyboardBuilder()
+    b.button(text="◀️ Назад", callback_data="ac:club")
+    await callback.message.edit_text(report, reply_markup=b.as_markup(), parse_mode="HTML")
 
 
 # ----------------------------------------------------------------- user side
