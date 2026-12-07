@@ -26,13 +26,12 @@ def _xui(config):
 @router.message(CommandStart())
 async def cmd_start_user(message: Message, state: FSMContext, config: Config):
     if message.from_user.id in config.ADMIN_IDS:
-        from keyboards import main_menu
-        await message.answer(
-            "👋 <b>3x-ui Manager</b>\n\nВыберите действие:",
-            reply_markup=main_menu(),
-            parse_mode="HTML",
-        )
-        return
+        if message.chat.type != "private":
+            return await message.answer("Откройте личный чат с ботом для управления клиентами.")
+        from handlers.admin_clients import client_list
+        await state.set_state(None)
+        await state.update_data(directory_query="", directory_page=0)
+        return await client_list(message, state, config)
     builder = InlineKeyboardBuilder()
     builder.button(text="🔑 Запросить доступ", callback_data="user:request")
     builder.button(text="📋 Мои активные подписки", callback_data="user:subscriptions")
