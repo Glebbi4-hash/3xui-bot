@@ -59,8 +59,15 @@ class XUIClient:
             logger.exception("request error [%s %s]: %s", method, path, exc)
             return None
 
-    async def get_inbounds(self):
+    async def get_inbounds(self, *, raise_on_error=False):
         result = await self._request("GET", "/panel/api/inbounds/list")
+        if raise_on_error and (
+            not isinstance(result, dict)
+            or not result.get("success")
+            or not isinstance(result.get("obj"), list)
+            or not all(isinstance(inbound, dict) for inbound in result["obj"])
+        ):
+            raise RuntimeError("3x-ui did not return the inbound list")
         return result.get("obj", []) if result and result.get("success") else []
 
     async def get_inbound(self, inbound_id):

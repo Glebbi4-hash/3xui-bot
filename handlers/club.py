@@ -23,6 +23,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from config import Config
 from services import XUIClient
+from services.subscriptions import load_inbounds, subscriptions_by_client
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -103,6 +104,28 @@ def _announcement_kb():
 
 
 # ---------------------------------------------------------------- admin side
+
+@router.message(Command("subscription_stats"), F.chat.type == "private")
+async def cmd_subscription_stats(message: Message, config: Config):
+    if not message.from_user or message.from_user.id not in config.ADMIN_IDS:
+        return
+    try:
+        subscriptions = subscriptions_by_client(await load_inbounds(config))
+    except (RuntimeError, ValueError):
+        logger.warning("3x-ui subscription stats unavailable", exc_info=True)
+        await message.answer("Не удалось получить список подписок из 3x-ui. Попробуйте позже.")
+        return
+
+    counts = [len(items) for items in subscriptions.values()]
+    await message.answer(
+        "📊 Сводка подписок\n\n"
+        f"Клиентов с подписками: {len(counts)}\n"
+        f"С одной подпиской: {counts.count(1)}\n"
+        f"С двумя и более: {sum(count >= 2 for count in counts)}\n"
+        f"Всего подписок: {sum(counts)}\n\n"
+        "Учтены привязанные к Telegram подписки, включая истёкшие и отключённые."
+    )
+
 
 @router.message(Command("club_test"))
 async def cmd_club_test(message: Message, config: Config, command: CommandObject):
