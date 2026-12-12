@@ -15,9 +15,9 @@
 Переменные .env:
   CLUB_FEE=3000
   CLUB_PERIOD_DAYS=365
-  PAY_PHONE=
-  PAY_BANK=
-  PAY_NAME=
+  PAY_PHONE=+7XXXXXXXXXX
+  PAY_BANK=Т-Банк
+  PAY_NAME=Глеб В.
   RULES_VERSION=1.0
   CLUB_DB=club.db
 """
@@ -39,13 +39,12 @@ from services import XUIClient
 logger = logging.getLogger(__name__)
 router = Router()
 
-ADMIN_TG = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
-SUPPORT_CONTACT = f"@{escape(ADMIN_TG)}" if ADMIN_TG else "администратору"
+ADMIN_TG = "Glebb14"
 DAY_MS = 86400 * 1000
 
 CLUB_FEE = int(os.getenv("CLUB_FEE", "3000"))
 CLUB_PERIOD_DAYS = int(os.getenv("CLUB_PERIOD_DAYS", "365"))
-PAY_PHONE = os.getenv("PAY_PHONE", "").strip()
+PAY_PHONE = os.getenv("PAY_PHONE", "")
 PAY_BANK = os.getenv("PAY_BANK", "")
 PAY_NAME = os.getenv("PAY_NAME", "")
 RULES_VERSION = os.getenv("RULES_VERSION", "1.0")
@@ -93,7 +92,7 @@ RULES_FULL = (
     "<b>8. Ответственность.</b> Ограничена суммой последнего взноса. Администратор не отвечает "
     "за косвенные убытки и последствия использования доступа.\n\n"
     "<b>9. Изменения.</b> Новая редакция публикуется в боте; продолжение пользования означает согласие.\n\n"
-    f"Вопросы можно задать {SUPPORT_CONTACT}. По оплате — /paysupport"
+    f"Вопросы: @{ADMIN_TG}, по оплате — /paysupport"
 )
 
 
@@ -197,15 +196,14 @@ def _contact_kb(*extra):
     b = InlineKeyboardBuilder()
     for text, data in extra:
         b.button(text=text, callback_data=data)
-    if ADMIN_TG:
-        b.button(text=f"✍️ Написать @{ADMIN_TG}", url=f"https://t.me/{ADMIN_TG}")
+    b.button(text=f"✍️ Написать @{ADMIN_TG}", url=f"https://t.me/{ADMIN_TG}")
     b.adjust(1)
     return b.as_markup()
 
 
 # ------------------------------------------------------------------ user flow
 
-@router.callback_query(F.data.startswith("user:renew:"), lambda _: bool(PAY_PHONE))
+@router.callback_query(F.data.startswith("user:renew:"))
 async def cb_renew(callback: CallbackQuery, config: Config):
     await callback.answer()
     client_uuid = callback.data.split(":", 2)[2]
@@ -348,18 +346,33 @@ async def cb_confirm(callback: CallbackQuery, config: Config):
         return await callback.answer()
     pid = int(callback.data.split(":")[2])
     p = _payment(pid)
-    if not p or p["status"] not in ("claimed", "pending"):
+    if not p or p["status"] not in ("claimed", "pending", "applying"):
         return await callback.answer(f"Платёж уже обработан: {p['status'] if p else 'нет'}", show_alert=True)
 
     client, ib = await _find_client(config, p["client_uuid"])
     if not client:
         return await callback.answer("Учётная запись не найдена в панели", show_alert=True)
     now_ms = int(time.time() * 1000)
-    new_exp = max(client.get("expiryTime") or 0, now_ms) + p["period_days"] * DAY_MS
+    current_exp = client.get("expiryTime") or 0
 
-    # сначала захватываем платёж, чтобы двойное нажатие не продлило дважды
-    if not _set_status(pid, "applying", ("claimed", "pending")):
-        return await callback.answer("Платёж уже обрабатывается", show_alert=True)
+    if p["status"] == "applying":
+        new_exp = p["new_expiry"] or (max(current_exp, now_ms) + p["period_days"] * DAY_MS)
+        if not p["new_expiry"]:
+            _set_status(pid, "applying", ("applying",), new_expiry=new_exp)
+        if current_exp >= new_exp:
+            _set_status(pid, "applied", ("applying",), new_expiry=current_exp)
+            await callback.answer("Продление уже применено в панели")
+            await callback.message.edit_text(
+                callback.message.html_text + f"\n\n✅ Подтверждено (срок уже был применён). Действует до {_fmt_date(current_exp)}",
+                parse_mode="HTML",
+            )
+            return
+    else:
+        new_exp = max(current_exp, now_ms) + p["period_days"] * DAY_MS
+        # сначала захватываем платёж вместе с целевым сроком, чтобы двойное нажатие не продлило дважды
+        if not _set_status(pid, "applying", ("claimed", "pending"), new_expiry=new_exp):
+            return await callback.answer("Платёж уже обрабатывается", show_alert=True)
+
     xui = _xui(config)
     try:
         await xui.login()
@@ -403,17 +416,14 @@ async def cb_reject(callback: CallbackQuery, config: Config):
         await callback.bot.send_message(
             p["tg_id"],
             f"❌ Платёж <b>№{pid}</b> не найден среди поступлений.\n\n"
-            f"Если вы переводили — напишите {SUPPORT_CONTACT} и приложите скриншот перевода.",
+            f"Если вы переводили — напишите @{ADMIN_TG} и приложите скриншот перевода.",
             reply_markup=_contact_kb(), parse_mode="HTML",
         )
     except Exception as e:
         logger.warning("Payment %s: user notify failed: %s", pid, e)
 
 
-@router.message(Command("payments"))
-async def cmd_payments(message: Message, config: Config):
-    if message.from_user.id not in config.ADMIN_IDS:
-        return
+def payment_summary():
     with _db() as c:
         rows = c.execute("SELECT * FROM payments ORDER BY id DESC LIMIT 25").fetchall()
         total = c.execute(
@@ -432,7 +442,14 @@ async def cmd_payments(message: Message, config: Config):
         + ("\n".join(lines) if lines else "Платежей пока нет.")
         + "\n\n🟡 ждёт подтверждения · 🟢 продлено · 🔴 отклонён · ⚪ не оплачен · ⚫ отменён"
     )
-    await message.answer(text, parse_mode="HTML")
+    return text
+
+
+@router.message(Command("payments"))
+async def cmd_payments(message: Message, config: Config):
+    if message.from_user.id not in config.ADMIN_IDS:
+        return
+    await message.answer(payment_summary(), parse_mode="HTML")
 
 
 # ------------------------------------------------------------------ public commands

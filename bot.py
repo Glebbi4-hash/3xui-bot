@@ -1,11 +1,13 @@
 import asyncio
 import logging
 import os
+
+import mini_app
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.session.aiohttp import AiohttpSession
 from config import Config
-from handlers import start, clients, connection, server_stats, requests, monitoring, club, payments
+from handlers import admin_clients, start, clients, connection, server_stats, requests, monitoring, club, payments
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from tasks import check_expiring
 
@@ -21,6 +23,7 @@ async def main():
     session = AiohttpSession(proxy=proxy) if proxy else None
     bot = Bot(token=config.BOT_TOKEN, session=session) if session else Bot(token=config.BOT_TOKEN)
     dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(admin_clients.router)
     dp.include_router(club.router)
     dp.include_router(payments.router)
     dp.include_router(requests.router)
@@ -34,7 +37,18 @@ async def main():
     scheduler.start()
     logger.info("Scheduler started (expiry check daily 18:00 MSK)")
     logger.info("Bot started")
-    await dp.start_polling(bot, config=config)
+    runner = None
+    try:
+        runner = await mini_app.start(config, bot)
+    except OSError:
+        logger.exception("Mini App listener unavailable")
+    try:
+        await dp.start_polling(
+            bot, config=config, mini_app_url=mini_app.PUBLIC_URL if runner else None,
+        )
+    finally:
+        if runner:
+            await runner.cleanup()
 
 if __name__ == "__main__":
     asyncio.run(main())

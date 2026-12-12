@@ -4,8 +4,9 @@ Telegram-бот для управления панелью 3x-ui v3.x: онбо�
 
 ## Окружение
 
-- Python, aiogram 3, apscheduler 3.10.4 (`AsyncIOScheduler`)
-- Сервер: Ubuntu 24, `vgs.glebbi4.ru` (hostname PRX), путь `/opt/3xui-bot/`, systemd-сервис
+- Python 3.12, aiogram 3, aiohttp (GleBot Mini App), apscheduler 3.10.4 (`AsyncIOScheduler`)
+- Основной сервер: Ubuntu 24.04 (`sub.glebbi4.ru` / PRX-NEW, `3x-ui 3.12.0`), путь `/opt/3xui-bot/`, systemd-сервис `3xui-bot.service`
+- Mini App (GleBot App): встроенный сервер в `mini_app.py` на `127.0.0.1:18791`, проксируется Nginx по `/bot-admin/`
 - Репозиторий: `github.com/Glebbi4-hash/3xui-bot`
 - Тестовый пользователь (не админ): Telegram ID `8854468313` — для проверки пользовательских сценариев
 - Секреты — только в `.env`, никогда не коммитить и не выводить значения в логи/ответы
@@ -20,8 +21,8 @@ Telegram-бот для управления панелью 3x-ui v3.x: онбо�
   - обновить: `/panel/api/clients/update/{email}`
   - сбросить трафик: `/panel/api/clients/resetTraffic/{email}`
   - перезапуск Xray: `/panel/api/server/restartXrayService`
-- URL подписки: `https://vgs.glebbi4.ru:2096/xQ7vLm3pR/{subId}`
-- Сеть: для Telegram API нужен SOCKS-прокси `127.0.0.1:10808`; для API панели — не нужен
+- URL подписки: `https://<sub-domain>:2096/<sub-path>/{subId}` (из `SUB_URL` в `.env`)
+- Сеть: на сервере с прямым выходом в мир `HTTPS_PROXY` не нужен; при необходимости проксирования Telegram API задаётся `HTTPS_PROXY=socks5://127.0.0.1:10808` в `.env`
 
 ## Текущее состояние
 

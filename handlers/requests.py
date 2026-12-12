@@ -9,9 +9,13 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from config import Config
 from services import XUIClient
+from utils import AdminMiddleware
 
 logger = logging.getLogger(__name__)
 router = Router()
+admin_router = Router()
+admin_router.callback_query.middleware(AdminMiddleware())
+router.include_router(admin_router)
 
 
 class RequestStates(StatesGroup):
@@ -24,15 +28,27 @@ def _xui(config):
 
 
 @router.message(CommandStart())
-async def cmd_start_user(message: Message, state: FSMContext, config: Config):
-    if message.from_user.id in config.ADMIN_IDS:
-        from keyboards import main_menu
-        await message.answer(
-            "👋 <b>3x-ui Manager</b>\n\nВыберите действие:",
-            reply_markup=main_menu(),
-            parse_mode="HTML",
+async def cmd_start_user(message: Message, state: FSMContext, config: Config, mini_app_url=None):
+
+    if mini_app_url and message.chat.type == "private":
+        from aiogram.types import WebAppInfo
+
+        await state.set_state(None)
+        admin = message.from_user.id in config.ADMIN_IDS
+        label = "Управление" if admin else "Открыть личный кабинет"
+        menu = InlineKeyboardBuilder()
+        menu.button(text=label, web_app=WebAppInfo(url=mini_app_url))
+        return await message.answer(
+            "Управление 3x-ui" if admin else "Подписки и заявки",
+            reply_markup=menu.as_markup(),
         )
-        return
+    if message.from_user.id in config.ADMIN_IDS:
+        if message.chat.type != "private":
+            return await message.answer("Откройте личный чат с ботом для управления клиентами.")
+        from handlers.admin_clients import client_list
+        await state.set_state(None)
+        await state.update_data(directory_query="", directory_page=0, directory_group="VLESS PRX")
+        return await client_list(message, state, config)
     builder = InlineKeyboardBuilder()
     builder.button(text="🔑 Запросить доступ", callback_data="user:request")
     builder.button(text="📋 Мои активные подписки", callback_data="user:subscriptions")
@@ -103,6 +119,20 @@ async def fsm_request_name(message: Message, state: FSMContext, config: Config):
 
 
 
+def _safe_cb_name(name: str, max_bytes: int = 20) -> str:
+    cleaned = re.sub(r"[:\r\n]+", "_", (name or "").strip()).strip("_")
+    raw = cleaned.encode("utf-8")[:max_bytes]
+    while raw:
+        try:
+            res = raw.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            raw = raw[:-1]
+    else:
+        res = ""
+    return res or "user"
+
+
 @router.callback_query(F.data.startswith("req:devices_req:"))
 async def cb_devices_req(callback: CallbackQuery, state: FSMContext, config: Config):
     await callback.answer()
@@ -110,12 +140,14 @@ async def cb_devices_req(callback: CallbackQuery, state: FSMContext, config: Con
     data = await state.get_data()
     await state.clear()
     name = data.get("name", "Unknown")
+    safe_cb = _safe_cb_name(name)
     user = callback.from_user
     username = f"@{user.username}" if user.username else "нет username"
     builder = InlineKeyboardBuilder()
-    builder.button(text="Одобрить", callback_data=f"req:approve:{user.id}:{name[:20]}:{devices}")
+    builder.button(text="Одобрить", callback_data=f"req:approve:{user.id}:{safe_cb}:{devices}")
     builder.button(text="Отклонить", callback_data=f"req:deny:{user.id}")
     builder.adjust(2)
+    sent = 0
     for admin_id in config.ADMIN_IDS:
         try:
             await callback.bot.send_message(
@@ -123,12 +155,18 @@ async def cb_devices_req(callback: CallbackQuery, state: FSMContext, config: Con
                 f"Новая заявка на доступ\n\nИмя: {name}\nTG ID: {user.id}\nUsername: {username}\nЗапрошено устройств: {devices}",
                 reply_markup=builder.as_markup(),
             )
+            sent += 1
         except Exception as e:
             logger.error("Failed to notify admin %s: %s", admin_id, e)
+    if sent == 0:
+        await callback.message.edit_text(
+            "❌ Не удалось отправить заявку администратору. Попробуйте позже или напишите администратору напрямую."
+        )
+        return
     await callback.message.edit_text(
         "Заявка отправлена! Ожидайте подтверждения от администратора."
     )
-@router.callback_query(F.data.startswith("req:deny:"))
+@admin_router.callback_query(F.data.startswith("req:deny:"))
 async def cb_req_deny(callback: CallbackQuery):
     user_id = int(callback.data.split(":")[2])
     try:
@@ -142,12 +180,12 @@ async def cb_req_deny(callback: CallbackQuery):
     await callback.answer("Заявка отклонена")
 
 
-@router.callback_query(F.data.startswith("req:approve:"))
+@admin_router.callback_query(F.data.startswith("req:approve:"))
 async def cb_req_approve(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     user_id = int(parts[2])
-    name = parts[3]
+    name = _safe_cb_name(parts[3])
     requested_devices = int(parts[4]) if len(parts) > 4 else 3
     xui = _xui(config)
     await xui.login()
@@ -161,7 +199,7 @@ async def cb_req_approve(callback: CallbackQuery, config: Config):
         remark = ib.get("remark") or f"#{ib['id']}"
         builder.button(
             text=f"#{ib['id']} {remark} [{proto}]",
-            callback_data=f"req:inbound:sub:{user_id}:{name[:20]}:{ib['id']}:{requested_devices}",
+            callback_data=f"req:inbound:sub:{user_id}:{name}:{ib['id']}:{requested_devices}",
         )
     builder.button(text="◀️ Назад", callback_data=f"req:deny:{user_id}")
     builder.adjust(1)
@@ -170,18 +208,18 @@ async def cb_req_approve(callback: CallbackQuery, config: Config):
         reply_markup=builder.as_markup(),
     )
 
-@router.callback_query(F.data.startswith("req:type:sub:"))
+@admin_router.callback_query(F.data.startswith("req:type:sub:"))
 async def cb_req_type_sub(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     user_id = int(parts[3])
-    name = parts[4]
+    name = _safe_cb_name(parts[4])
     builder = InlineKeyboardBuilder()
-    builder.button(text="1️⃣",          callback_data=f"req:devices:{user_id}:{name[:20]}:1")
-    builder.button(text="2️⃣",          callback_data=f"req:devices:{user_id}:{name[:20]}:2")
-    builder.button(text="3️⃣",          callback_data=f"req:devices:{user_id}:{name[:20]}:3")
-    builder.button(text="5️⃣",          callback_data=f"req:devices:{user_id}:{name[:20]}:5")
-    builder.button(text="∞ Без лимита", callback_data=f"req:devices:{user_id}:{name[:20]}:0")
+    builder.button(text="1️⃣",          callback_data=f"req:devices:{user_id}:{name}:1")
+    builder.button(text="2️⃣",          callback_data=f"req:devices:{user_id}:{name}:2")
+    builder.button(text="3️⃣",          callback_data=f"req:devices:{user_id}:{name}:3")
+    builder.button(text="5️⃣",          callback_data=f"req:devices:{user_id}:{name}:5")
+    builder.button(text="∞ Без лимита", callback_data=f"req:devices:{user_id}:{name}:0")
     builder.button(text="◀️ Назад",    callback_data=f"req:deny:{user_id}")
     builder.adjust(5, 1)
     await callback.message.edit_text(
@@ -190,12 +228,12 @@ async def cb_req_type_sub(callback: CallbackQuery, config: Config):
         parse_mode="HTML",
     )
 
-@router.callback_query(F.data.startswith("req:type:acc:"))
+@admin_router.callback_query(F.data.startswith("req:type:acc:"))
 async def cb_req_type_acc(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     user_id = int(parts[3])
-    name = parts[4]
+    name = _safe_cb_name(parts[4])
     xui = _xui(config)
     await xui.login()
     inbounds = await xui.get_inbounds()
@@ -208,7 +246,7 @@ async def cb_req_type_acc(callback: CallbackQuery, config: Config):
         remark = ib.get("remark") or f"#{ib['id']}"
         builder.button(
             text=f"#{ib['id']} {remark} [{proto}]",
-            callback_data=f"req:inbound:acc:{user_id}:{name[:20]}:{ib['id']}",
+            callback_data=f"req:inbound:acc:{user_id}:{name}:{ib['id']}",
         )
     builder.button(text="◀️ Назад", callback_data=f"req:deny:{user_id}")
     builder.adjust(1)
@@ -218,12 +256,12 @@ async def cb_req_type_acc(callback: CallbackQuery, config: Config):
         parse_mode="HTML",
     )
 
-@router.callback_query(F.data.startswith("req:devices:"))
+@admin_router.callback_query(F.data.startswith("req:devices:"))
 async def cb_req_devices(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     user_id = int(parts[2])
-    name = parts[3]
+    name = _safe_cb_name(parts[3])
     limit_ip = int(parts[4])
     xui = _xui(config)
     await xui.login()
@@ -237,7 +275,7 @@ async def cb_req_devices(callback: CallbackQuery, config: Config):
         remark = ib.get("remark") or f"#{ib['id']}"
         builder.button(
             text=f"#{ib['id']} {remark} [{proto}]",
-            callback_data=f"req:inbound:sub:{user_id}:{name[:20]}:{ib['id']}:{limit_ip}",
+            callback_data=f"req:inbound:sub:{user_id}:{name}:{ib['id']}:{limit_ip}",
         )
     builder.button(text="◀️ Назад", callback_data=f"req:deny:{user_id}")
     builder.adjust(1)
@@ -247,13 +285,13 @@ async def cb_req_devices(callback: CallbackQuery, config: Config):
         parse_mode="HTML",
     )
 
-@router.callback_query(F.data.startswith("req:inbound:"))
+@admin_router.callback_query(F.data.startswith("req:inbound:"))
 async def cb_req_inbound(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     access_type = parts[2]
     user_id = int(parts[3])
-    name = parts[4]
+    name = _safe_cb_name(parts[4])
     inbound_id = int(parts[5])
     requested_devices = int(parts[6]) if len(parts) > 6 else 3
     builder = InlineKeyboardBuilder()
@@ -267,13 +305,13 @@ async def cb_req_inbound(callback: CallbackQuery, config: Config):
         reply_markup=builder.as_markup(),
     )
 
-@router.callback_query(F.data.startswith("req:expire:"))
+@admin_router.callback_query(F.data.startswith("req:expire:"))
 async def cb_req_expire(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     access_type = parts[2]
     user_id = int(parts[3])
-    name = parts[4]
+    name = _safe_cb_name(parts[4])
     inbound_id = int(parts[5])
     expire_days = int(parts[6])
     requested_devices = int(parts[7]) if len(parts) > 7 else 3
@@ -291,7 +329,7 @@ async def cb_req_expire(callback: CallbackQuery, config: Config):
     )
 
 
-@router.callback_query(F.data.startswith("req:create:"))
+@admin_router.callback_query(F.data.startswith("req:create:"))
 async def cb_req_create(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
@@ -432,19 +470,7 @@ async def cb_user_sub_link(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     client_uuid = parts[2] if len(parts) > 2 else None
-    client, ib = await _get_user_client(callback.from_user.id, config)
-    if client_uuid:
-        import json
-        xui = _xui(config)
-        await xui.login()
-        inbounds = await xui.get_inbounds()
-        await xui.close()
-        for ib2 in inbounds:
-            settings = json.loads(ib2.get("settings","{}")) if isinstance(ib2.get("settings","{}"), str) else ib2.get("settings",{})
-            for c in settings.get("clients",[]):
-                if c.get("id") == client_uuid:
-                    client = c
-                    break
+    client, _ = await _get_user_client(callback.from_user.id, config, client_uuid)
     if not client:
         await callback.answer("Подписка не найдена", show_alert=True)
         return
@@ -467,19 +493,7 @@ async def cb_user_sub_qr(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     client_uuid = parts[2] if len(parts) > 2 else None
-    client, ib = await _get_user_client(callback.from_user.id, config)
-    if client_uuid:
-        import json
-        xui = _xui(config)
-        await xui.login()
-        inbounds = await xui.get_inbounds()
-        await xui.close()
-        for ib2 in inbounds:
-            settings = json.loads(ib2.get("settings","{}")) if isinstance(ib2.get("settings","{}"), str) else ib2.get("settings",{})
-            for c in settings.get("clients",[]):
-                if c.get("id") == client_uuid:
-                    client = c
-                    break
+    client, _ = await _get_user_client(callback.from_user.id, config, client_uuid)
     if not client:
         await callback.answer("Подписка не найдена", show_alert=True)
         return
@@ -511,26 +525,14 @@ async def cb_user_renew(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     client_uuid = parts[2] if len(parts) > 2 else None
-    client, ib = await _get_user_client(callback.from_user.id, config)
-    if client_uuid:
-        import json
-        xui = _xui(config)
-        await xui.login()
-        inbounds = await xui.get_inbounds()
-        await xui.close()
-        for ib2 in inbounds:
-            settings = json.loads(ib2.get("settings","{}")) if isinstance(ib2.get("settings","{}"), str) else ib2.get("settings",{})
-            for c in settings.get("clients",[]):
-                if c.get("id") == client_uuid:
-                    client = c
-                    break
+    client, _ = await _get_user_client(callback.from_user.id, config, client_uuid)
     if client and client.get("expiryTime", 0) == 0:
         await callback.message.edit_text("У вас бессрочная подписка — продление не требуется.")
         return
-    client, ib = await _get_user_client(callback.from_user.id, config)
     if not client:
         await callback.answer("Подписка не найдена", show_alert=True)
         return
+    client_uuid = client["id"]
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     builder = InlineKeyboardBuilder()
     builder.button(text="1 месяц",   callback_data=f"user:renew_req:{client_uuid}:30")
@@ -554,18 +556,11 @@ async def cb_user_renew_req(callback: CallbackQuery, config: Config):
     user = callback.from_user
     username = f"@{user.username}" if user.username else "нет username"
     expire_str = {30: "1 месяц", 90: "3 месяца", 180: "6 месяцев", 365: "1 год"}.get(days, f"{days} дн.")
-    import json
-    xui2 = _xui(config)
-    await xui2.login()
-    inbounds2 = await xui2.get_inbounds()
-    await xui2.close()
-    email = "неизвестно"
-    for ib2 in inbounds2:
-        settings2 = json.loads(ib2.get("settings","{}")) if isinstance(ib2.get("settings","{}"), str) else ib2.get("settings",{})
-        for c2 in settings2.get("clients",[]):
-            if c2.get("id") == client_uuid:
-                email = c2.get("email", "неизвестно")
-                break
+    client, _ = await _get_user_client(user.id, config, client_uuid)
+    if not client:
+        await callback.answer("Подписка не найдена", show_alert=True)
+        return
+    email = client.get("email", "неизвестно")
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     builder = InlineKeyboardBuilder()
     builder.button(text="✅ Продлить", callback_data=f"admin:renew:{user.id}:{client_uuid}:{days}")
@@ -585,29 +580,15 @@ async def cb_user_renew_req(callback: CallbackQuery, config: Config):
     )
 
 
-@router.callback_query(F.data.startswith("admin:renew:"))
+@admin_router.callback_query(F.data.startswith("admin:renew:"))
 async def cb_admin_renew(callback: CallbackQuery, config: Config):
     await callback.answer()
     parts = callback.data.split(":")
     user_id = int(parts[2])
     days = int(parts[-1])
     client_uuid = ":".join(parts[3:-1])
-    import time, json
-    xui0 = _xui(config)
-    await xui0.login()
-    inbounds0 = await xui0.get_inbounds()
-    await xui0.close()
-    client = None
-    ib = None
-    for ib2 in inbounds0:
-        settings = json.loads(ib2.get("settings","{}")) if isinstance(ib2.get("settings","{}"), str) else ib2.get("settings",{})
-        for c in settings.get("clients",[]):
-            if c.get("id") == client_uuid:
-                client = c
-                ib = ib2
-                break
-        if client:
-            break
+    import time
+    client, ib = await _get_user_client(user_id, config, client_uuid)
     if not client:
         await callback.answer("Клиент не найден", show_alert=True)
         return
@@ -637,7 +618,7 @@ async def cb_admin_renew(callback: CallbackQuery, config: Config):
     else:
         await callback.answer("Ошибка продления", show_alert=True)
 
-@router.callback_query(F.data.startswith("admin:renew_deny:"))
+@admin_router.callback_query(F.data.startswith("admin:renew_deny:"))
 async def cb_admin_renew_deny(callback: CallbackQuery):
     await callback.answer()
     user_id = int(callback.data.split(":")[2])
@@ -660,15 +641,15 @@ async def cb_user_subscriptions(callback: CallbackQuery, config: Config):
     await xui.login()
     inbounds = await xui.get_inbounds()
     await xui.close()
-    found = []
+    subscriptions = {}
     for ib in inbounds:
         settings_raw = ib.get("settings", "{}")
         settings = json.loads(settings_raw) if isinstance(settings_raw, str) else settings_raw
-        for c in settings.get("clients", []):
-            tg = c.get("tgId", 0)
-            if (str(tg) == str(user_id) or tg == user_id) and c.get("subId"):
-                found.append((c, ib))
-    if not found:
+        for client in settings.get("clients", []):
+            sub_id = client.get("subId")
+            if sub_id and str(client.get("tgId")) == str(user_id):
+                subscriptions.setdefault(sub_id, client)
+    if not subscriptions:
         from aiogram.utils.keyboard import InlineKeyboardBuilder
         builder = InlineKeyboardBuilder()
         builder.button(text="◀️ Назад", callback_data="user:back")
@@ -681,7 +662,7 @@ async def cb_user_subscriptions(callback: CallbackQuery, config: Config):
     import time
     builder = InlineKeyboardBuilder()
     now_ms = int(time.time() * 1000)
-    for c, ib in found:
+    for c in subscriptions.values():
         email = c.get("email", "")
         enabled = c.get("enable", True)
         expire_ms = c.get("expiryTime", 0)
@@ -717,23 +698,8 @@ async def cb_user_sub_detail(callback: CallbackQuery, config: Config):
     await callback.answer()
     client_uuid = ":".join(callback.data.split(":")[2:])
     user_id = callback.from_user.id
-    import json, time
-    xui = _xui(config)
-    await xui.login()
-    inbounds = await xui.get_inbounds()
-    await xui.close()
-    client_found = None
-    inbound_found = None
-    for ib in inbounds:
-        settings_raw = ib.get("settings", "{}")
-        settings = json.loads(settings_raw) if isinstance(settings_raw, str) else settings_raw
-        for c in settings.get("clients", []):
-            if c.get("id") == client_uuid:
-                client_found = c
-                inbound_found = ib
-                break
-        if client_found:
-            break
+    import time
+    client_found, _ = await _get_user_client(user_id, config, client_uuid)
     if not client_found:
         await callback.answer("Подписка не найдена", show_alert=True)
         return
@@ -789,17 +755,19 @@ async def cb_user_back(callback: CallbackQuery, config: Config):
     )
 
 
-async def _get_user_client(user_id: int, config):
+async def _get_user_client(user_id: int, config: Config, client_uuid: str | None = None):
     import json
     xui = _xui(config)
-    await xui.login()
-    inbounds = await xui.get_inbounds()
-    await xui.close()
+    try:
+        await xui.login()
+        inbounds = await xui.get_inbounds()
+    finally:
+        await xui.close()
     for ib in inbounds:
         settings_raw = ib.get("settings", "{}")
         settings = json.loads(settings_raw) if isinstance(settings_raw, str) else settings_raw
         for c in settings.get("clients", []):
             tg = c.get("tgId", 0)
-            if str(tg) == str(user_id) or tg == user_id:
+            if str(tg) == str(user_id) and (client_uuid is None or c.get("id") == client_uuid):
                 return c, ib
     return None, None

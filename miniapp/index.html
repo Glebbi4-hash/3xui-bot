@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GleBot App</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="app.js" defer></script>
+<script src="workflows.js" defer></script>
+</head>
+<body>
+<main id="app">
+  <header id="toolbar"><small>GleBot App</small><div class="heading"><h1 id="title">Клиенты</h1><button id="new" type="button">Добавить</button></div>
+    <div id="filters"><input id="query" type="search" aria-label="Поиск по клиентам" placeholder="Имя или Telegram ID">
+      <select id="group" aria-label="Группа клиентов"></select></div>
+    <div id="count" aria-live="polite"></div>
+  </header>
+  <div id="notice" role="status"></div>
+  <nav id="sections" hidden aria-label="Разделы"></nav>
+  <section id="directory" aria-label="Клиенты"></section>
+  <section id="detail" hidden></section>
+</main>
+</body>
+</html>

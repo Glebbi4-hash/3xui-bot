@@ -2,10 +2,12 @@ import logging
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from config import Config
 from keyboards import clients_list, cancel_button
 from keyboards.inline import client_actions as ca, confirm_delete as cd
 from services import XUIClient
+from services.client_directory import panel_session
 from utils import AdminMiddleware, format_bytes, format_expire
 from handlers.states import AddClientStates
 
@@ -29,21 +31,52 @@ def _expire_keyboard():
     return builder.as_markup()
 
 
-@router.callback_query(F.data.startswith("exp:"))
+@router.callback_query(AddClientStates.waiting_expire_choice, F.data.regexp(r"^exp:(0|30|90|180|365)$"))
 async def cb_expire_choice(callback: CallbackQuery, state: FSMContext, config: Config):
     await callback.answer()
-    days = int(callback.data.split(":")[1])
-    await state.update_data(expire_days=days)
-    await state.set_state(AddClientStates.waiting_expire)
+    try:
+        async with panel_session(config) as panel:
+            groups = await panel.get_client_groups()
+    except RuntimeError:
+        logger.warning("Client groups unavailable", exc_info=True)
+        await callback.message.edit_text(
+            "Не удалось получить группы 3x-ui. Нажмите срок ещё раз, чтобы повторить.",
+            reply_markup=_expire_keyboard(),
+        )
+        return
+
+    choices = ["", *groups]
+    await state.update_data(expire_days=int(callback.data.split(":")[1]), add_client_groups=choices)
+    await state.set_state(AddClientStates.waiting_group)
+    builder = InlineKeyboardBuilder()
+    for index, name in enumerate(choices):
+        builder.button(text=name or "Без группы", callback_data=f"add:group:{index}")
+    builder.button(text="◀️ Назад", callback_data="ac:add")
+    builder.adjust(1)
+    await callback.message.edit_text("Выберите группу клиента:", reply_markup=builder.as_markup())
+
+
+@router.callback_query(AddClientStates.waiting_group, F.data.regexp(r"^add:group:[0-9]+$"))
+async def cb_add_group(callback: CallbackQuery, state: FSMContext):
+    index = int(callback.data.rsplit(":", 1)[1])
+    data = await state.get_data()
+    choices = data["add_client_groups"]
+    if index >= len(choices):
+        await callback.answer("Выберите группу из списка.")
+        return
+    await callback.answer()
+    group = choices[index]
+    await state.update_data(add_client_group=group)
+    await state.set_state(AddClientStates.waiting_confirm)
+    days = data["expire_days"]
     expire_str = {0: "Бессрочно", 30: "1 месяц", 90: "3 месяца", 180: "6 месяцев", 365: "1 год"}.get(days, f"{days} дн.")
-    data2 = await state.get_data()
-    email2 = data2.get("email", "")
-    limit2 = data2.get("limit_ip", 0)
-    access2 = data2.get("access_type", "acc")
-    limit_str2 = f"{limit2} уст." if limit2 else "Без лимита"
-    type_str2 = "Подписка" if access2 == "sub" else "Доступ"
+    email = data["email"]
+    limit_ip = data["limit_ip"]
+    access_type = data["access_type"]
+    limit_str = f"{limit_ip} уст." if limit_ip else "Без лимита"
+    type_label = "Подписка" if access_type == "sub" else "Доступ"
     await callback.message.edit_text(
-        f"Клиент: {email2}\nТип: {type_str2}\nСрок: {expire_str}\nУстройств: {limit_str2}\n\nПодтверждаете создание?")
+        f"Клиент: {email}\nТип: {type_label}\nСрок: {expire_str}\nГруппа: {group or 'Без группы'}\nУстройств: {limit_str}\n\nПодтверждаете создание?")
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     builder = InlineKeyboardBuilder()
     builder.button(text="✅ Создать", callback_data="exp:confirm")
@@ -52,19 +85,19 @@ async def cb_expire_choice(callback: CallbackQuery, state: FSMContext, config: C
     await callback.message.edit_reply_markup(reply_markup=builder.as_markup())
 
 
-@router.callback_query(F.data == "exp:confirm")
+@router.callback_query(AddClientStates.waiting_confirm, F.data == "exp:confirm")
 async def cb_expire_confirm(callback: CallbackQuery, state: FSMContext, config: Config):
     await callback.answer()
     data = await state.get_data()
-    await state.clear()
-    days = data.get("expire_days", 30)
+    await state.set_state(None)
+    days = data["expire_days"]
     access_type = data.get("access_type", "acc")
     inbound_id = data["inbound_id"]
     limit_ip = data.get("limit_ip", 0)
     xui = _xui(config)
     await xui.login()
     uid = await xui.add_client(inbound_id, email=data["email"],
-        traffic_gb=0, expire_days=days, limit_ip=limit_ip)
+        traffic_gb=0, expire_days=days, limit_ip=limit_ip, group=data["add_client_group"])
     await xui.close()
     if not uid:
         await callback.message.edit_text("Ошибка создания клиента.")
@@ -331,7 +364,7 @@ async def cb_add_type(callback: CallbackQuery, state: FSMContext):
     parts = callback.data.split(":")
     access_type = parts[2]
     inbound_id = int(parts[3])
-    await state.update_data(inbound_id=inbound_id, access_type=access_type)
+    await state.update_data(inbound_id=inbound_id, access_type=access_type, limit_ip=0)
     await state.set_state(AddClientStates.waiting_email)
     await callback.message.edit_text(
         "Новый клиент\n\nВведите email клиента:",
@@ -362,89 +395,13 @@ async def fsm_email(message: Message, state: FSMContext):
         await state.set_state(AddClientStates.waiting_expire_choice)
         await message.answer("Срок:", reply_markup=_expire_keyboard())
 
-@router.callback_query(F.data.startswith("add:dev:"))
+@router.callback_query(AddClientStates.waiting_devices, F.data.regexp(r"^add:dev:(0|1|2|3|5)$"))
 async def cb_add_devices(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     limit_ip = int(callback.data.split(":")[2])
     await state.update_data(limit_ip=limit_ip)
     await state.set_state(AddClientStates.waiting_expire_choice)
     await callback.message.edit_text("Срок:", reply_markup=_expire_keyboard())
-
-@router.message(AddClientStates.waiting_expire)
-async def fsm_expire(message: Message, state: FSMContext, config: Config):
-    try:
-        days = int(message.text.strip())
-        assert days >= 0
-    except:
-        await message.answer("Введите число >= 0:")
-        return
-    data = await state.get_data()
-    await state.clear()
-    access_type = data.get("access_type", "acc")
-    inbound_id = data["inbound_id"]
-    xui = _xui(config)
-    await xui.login()
-    limit_ip = data.get("limit_ip", 0)
-    uid = await xui.add_client(inbound_id, email=data["email"],
-        traffic_gb=data["traffic_gb"], expire_days=days, limit_ip=limit_ip)
-    await xui.close()
-    if not uid:
-        await message.answer("Ошибка создания клиента.")
-        return
-    expire_str = f"{days} дн." if days else "Бессрочно"
-    if access_type == "sub":
-        xui2 = _xui(config)
-        await xui2.login()
-        clients = await xui2.get_clients(inbound_id)
-        await xui2.close()
-        client = next((c for c in clients if c.get("id") == uid), {})
-        sub_id = client.get("subId", "")
-        sub_link = f"{config.SUB_URL}{sub_id}" if sub_id and config.SUB_URL else None
-        if sub_link:
-            import qrcode, io
-            from aiogram.types import BufferedInputFile
-            qr = qrcode.QRCode(box_size=10, border=2)
-            qr.add_data(sub_link)
-            qr.make(fit=True)
-            img = qr.make_image(fill_color="black", back_color="white")
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            buf.seek(0)
-            await message.answer_photo(
-                photo=BufferedInputFile(buf.read(), filename="sub_qr.png"),
-                caption=(
-                    f"Клиент {data['email']} создан!\n\n"
-                    f"Срок: {expire_str}\n\n"
-                    f"Ссылка подписки:\n{sub_link}"
-                ),
-            )
-        else:
-            await message.answer(f"Клиент {data['email']} создан!\nUID: {uid}")
-    else:
-        xui3 = _xui(config)
-        await xui3.login()
-        link = await xui3.get_client_link(inbound_id, uid)
-        await xui3.close()
-        if link:
-            import qrcode, io
-            from aiogram.types import BufferedInputFile
-            qr = qrcode.QRCode(box_size=10, border=2)
-            qr.add_data(link)
-            qr.make(fit=True)
-            img = qr.make_image(fill_color="black", back_color="white")
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            buf.seek(0)
-            await message.answer_photo(
-                photo=BufferedInputFile(buf.read(), filename="qr.png"),
-                caption=(
-                    f"Клиент {data['email']} создан!\n\n"
-                    f"Срок: {expire_str}\n\n"
-                    f"VLESS ссылка:\n{link}"
-                ),
-            )
-        else:
-            await message.answer(f"Клиент {data['email']} создан!\nUID: {uid}")
 
 @router.callback_query(F.data.startswith("cl:q:"))
 async def cb_qr(callback: CallbackQuery, config: Config):

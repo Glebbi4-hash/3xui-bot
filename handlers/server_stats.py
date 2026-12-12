@@ -109,9 +109,9 @@ async def _collect_panel_stats(config: Config) -> dict:
     inbound_rows   = []
 
     for ib in inbounds:
-        stats = ib.get("clientStats", [])
-        ib_up   = sum(s.get("up", 0)   for s in stats)
-        ib_down = sum(s.get("down", 0) for s in stats)
+        stats = ib.get("clientStats") or []
+        ib_up   = sum((s.get("up") or 0)   for s in stats)
+        ib_down = sum((s.get("down") or 0) for s in stats)
         active  = sum(1 for s in stats if s.get("enable", True))
         total_clients  += len(stats)
         active_clients += active

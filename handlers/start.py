@@ -10,6 +10,8 @@ from utils import AdminMiddleware
 
 logger = logging.getLogger(__name__)
 router = Router()
+router.message.middleware(AdminMiddleware())
+router.callback_query.middleware(AdminMiddleware())
 
 
 def _xui(config: Config) -> XUIClient:
@@ -239,38 +241,123 @@ async def cb_backup(callback: CallbackQuery, config: Config):
         await callback.message.answer(f"Ошибка: {e}")
 
 
+def _validate_xui_sqlite(path: str) -> tuple[bool, str]:
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except Exception as e:
+        return False, f"не удалось открыть SQLite: {e}"
+    try:
+        qc = conn.execute("PRAGMA quick_check").fetchone()
+        if not qc or qc[0] != "ok":
+            return False, f"ошибка целостности SQLite: {qc[0] if qc else 'пустой ответ'}"
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "inbounds" not in tables:
+            return False, "в базе отсутствует таблица inbounds (это не x-ui.db)"
+        inb_cnt = conn.execute("SELECT COUNT(*) FROM inbounds").fetchone()[0]
+        if "clients" in tables:
+            cl_cnt = conn.execute("SELECT COUNT(*) FROM clients").fetchone()[0]
+            return True, f"входов: {inb_cnt}, клиентов: {cl_cnt}"
+        return True, f"входов: {inb_cnt}"
+    except Exception as e:
+        return False, f"ошибка чтения SQLite: {e}"
+    finally:
+        conn.close()
+
+
 @router.message(F.document)
 async def cb_restore_backup(message: Message, config: Config):
     if message.from_user.id not in config.ADMIN_IDS:
         return
     doc = message.document
-    if not doc.file_name.endswith('.db'):
+    if not doc.file_name or not doc.file_name.lower().endswith(".db"):
         await message.answer("Отправьте файл с расширением .db")
         return
-    await message.answer("Восстанавливаю бэкап...")
-    import shutil, os
-    from aiogram.types import FSInputFile
-    db_path = "/etc/x-ui/x-ui.db"
-    backup_path = "/tmp/restore.db"
+    import os
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    pending_path = "/tmp/restore_pending.db"
     try:
-        # Download file
         file = await message.bot.get_file(doc.file_id)
-        await message.bot.download_file(file.file_path, backup_path)
-        # Backup current db
-        shutil.copy2(db_path, f"{db_path}.bak")
-        # Replace db
-        shutil.copy2(backup_path, db_path)
-        os.remove(backup_path)
+        await message.bot.download_file(file.file_path, pending_path)
+        ok, details = _validate_xui_sqlite(pending_path)
+        if not ok:
+            if os.path.exists(pending_path):
+                os.remove(pending_path)
+            await message.answer(f"❌ Файл не прошёл проверку: {details}")
+            return
+        size_kb = os.path.getsize(pending_path) / 1024
+        builder = InlineKeyboardBuilder()
+        builder.button(text="✅ Подтвердить восстановление", callback_data="backup:restore_confirm")
+        builder.button(text="❌ Отмена", callback_data="backup:restore_cancel")
+        builder.adjust(1)
         await message.answer(
-            "Бэкап восстановлен!\n\n"
-            "x-ui перезапускается. Подождите 10-15 секунд и проверьте панель."
+            "⚠️ <b>Подтверждение восстановления базы 3x-ui</b>\n\n"
+            f"Файл: <code>{doc.file_name}</code> ({size_kb:.1f} КиБ)\n"
+            f"Проверка SQLite пройдена ({details}).\n\n"
+            "При подтверждении служба <code>x-ui</code> будет остановлена, текущая база сохранена в <code>.bak</code> и заменена.",
+            reply_markup=builder.as_markup(),
+            parse_mode="HTML",
         )
-        # Restart x-ui after sending message
-        import asyncio
-        await asyncio.sleep(1)
-        os.system("systemctl restart x-ui")
     except Exception as e:
-        await message.answer(f"Ошибка восстановления: {e}")
+        if os.path.exists(pending_path):
+            os.remove(pending_path)
+        await message.answer(f"Ошибка подготовки восстановления: {e}")
+
+
+@router.callback_query(F.data == "backup:restore_cancel")
+async def cb_restore_cancel(callback: CallbackQuery):
+    import os
+
+    await callback.answer("Отменено")
+    pending_path = "/tmp/restore_pending.db"
+    if os.path.exists(pending_path):
+        os.remove(pending_path)
+    await callback.message.edit_text("❌ Восстановление базы отменено.", reply_markup=None)
+
+
+@router.callback_query(F.data == "backup:restore_confirm")
+async def cb_restore_confirm(callback: CallbackQuery):
+    import os
+    import shutil
+    import subprocess
+
+    await callback.answer()
+    pending_path = "/tmp/restore_pending.db"
+    db_path = "/etc/x-ui/x-ui.db"
+    if not os.path.exists(pending_path):
+        await callback.message.edit_text("❌ Временный файл восстановления не найден. Отправьте `.db` заново.", reply_markup=None)
+        return
+    ok, details = _validate_xui_sqlite(pending_path)
+    if not ok:
+        os.remove(pending_path)
+        await callback.message.edit_text(f"❌ Повторная проверка файла не пройдена: {details}", reply_markup=None)
+        return
+
+    await callback.message.edit_text("⏳ Останавливаю x-ui и восстанавливаю базу...", reply_markup=None)
+    try:
+        subprocess.run(["systemctl", "stop", "x-ui"], check=True)
+        if os.path.exists(db_path):
+            shutil.copy2(db_path, f"{db_path}.bak")
+        for suffix in ("-wal", "-shm"):
+            sidecar = f"{db_path}{suffix}"
+            if os.path.exists(sidecar):
+                os.remove(sidecar)
+        shutil.copy2(pending_path, db_path)
+        os.chmod(db_path, 0o600)
+        os.remove(pending_path)
+        subprocess.run(["systemctl", "start", "x-ui"], check=True)
+        active = subprocess.run(["systemctl", "is-active", "--quiet", "x-ui"]).returncode == 0
+        status_text = "служба x-ui активна" if active else "⚠️ x-ui не подтвердила запуск"
+        await callback.message.answer(f"✅ База восстановлена ({details}); {status_text}.")
+    except Exception as e:
+        await callback.message.answer(f"❌ Ошибка восстановления: {e}")
 
 
 @router.callback_query(F.data == "backup:menu")
