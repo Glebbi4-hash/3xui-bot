@@ -26,6 +26,61 @@ logger = logging.getLogger(__name__)
 DAY_MS = 86400000
 DB_PATH = Path("/etc/x-ui/x-ui.db")
 RESTORE_LIMIT = 12 * 1024 * 1024
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$")
+EMAIL_FIND_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}")
+
+
+def normalize_contact_email(raw):
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower()
+    if not text:
+        return ""
+    if len(text) <= 120 and EMAIL_RE.fullmatch(text):
+        return text
+    return None
+
+
+def extract_comment_email(comment):
+    if not isinstance(comment, str):
+        return ""
+    match = EMAIL_FIND_RE.search(comment)
+    if match and len(match.group(0)) <= 120:
+        return match.group(0).lower()
+    return ""
+
+
+def merge_comment_email(comment, email):
+    text = (comment or "").strip() if isinstance(comment, str) else ""
+    if not text:
+        return email
+    if EMAIL_RE.fullmatch(text):
+        return email
+    if EMAIL_FIND_RE.search(text):
+        if email:
+            return EMAIL_FIND_RE.sub(email, text, count=1).strip()
+        cleaned = EMAIL_FIND_RE.sub("", text, count=1)
+        cleaned = re.sub(r"^\s*[|·—,\-]\s*", "", cleaned)
+        cleaned = re.sub(r"\s*[|·—,\-]\s*$", "", cleaned)
+        return cleaned.strip()
+    return f"{email} | {text}" if email else text
+
+
+def resolve_contact_email(rows, contacts=None, fallback_tg=0):
+    for row in rows:
+        found = extract_comment_email(row.get("comment"))
+        if found:
+            return found
+    if contacts:
+        for row in rows:
+            tg = telegram_id(row)
+            if tg and contacts.get(tg):
+                return contacts[tg]
+        if fallback_tg and contacts.get(fallback_tg):
+            return contacts[fallback_tg]
+    return ""
 
 
 def expiry_for_months(months, now):
@@ -76,16 +131,50 @@ def database():
         CREATE UNIQUE INDEX IF NOT EXISTS miniapp_one_open_access_request
         ON miniapp_access_requests(telegram_id) WHERE status IN ('pending','applying')
     """)
-    def has_term_column():
-        return any(row[1] == "requested_days" for row in connection.execute(
+    def has_column(name):
+        return any(row[1] == name for row in connection.execute(
             "PRAGMA table_info(miniapp_access_requests)"
         ))
-    if not has_term_column():
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS user_contacts (
+            telegram_id INTEGER PRIMARY KEY, email TEXT NOT NULL, updated_at INTEGER NOT NULL
+        )
+    """)
+    if not has_column("requested_days") or not has_column("contact_email"):
         with connection:
             connection.execute("BEGIN IMMEDIATE")
-            if not has_term_column():
+            if not has_column("requested_days"):
                 connection.execute("ALTER TABLE miniapp_access_requests ADD COLUMN requested_days INTEGER")
+            if not has_column("contact_email"):
+                connection.execute("ALTER TABLE miniapp_access_requests ADD COLUMN contact_email TEXT")
     return connection
+
+
+def all_contact_emails():
+    with database() as connection:
+        rows = connection.execute("SELECT telegram_id, email FROM user_contacts").fetchall()
+    return {row["telegram_id"]: row["email"] for row in rows}
+
+
+def get_contact_email(tg_id):
+    if not tg_id:
+        return ""
+    with database() as connection:
+        row = connection.execute("SELECT email FROM user_contacts WHERE telegram_id=?", (tg_id,)).fetchone()
+    return row["email"] if row else ""
+
+
+def save_contact_email(tg_id, email):
+    if not tg_id:
+        return
+    with database() as connection:
+        if email:
+            connection.execute(
+                "INSERT OR REPLACE INTO user_contacts(telegram_id, email, updated_at) VALUES (?,?,?)",
+                (tg_id, email, int(time.time())),
+            )
+        else:
+            connection.execute("DELETE FROM user_contacts WHERE telegram_id=?", (tg_id,))
 
 
 def traffic_counters(row):
@@ -255,12 +344,13 @@ def register(app, config, bot, public_url, public_record):
             rows = [row for row in await client_records(panel) if telegram_id(row) == user]
         with database() as connection:
             applications = connection.execute(
-                "SELECT id, name, devices, status, created_at, requested_days FROM miniapp_access_requests "
+                "SELECT id, name, devices, status, created_at, requested_days, contact_email FROM miniapp_access_requests "
                 "WHERE telegram_id=? ORDER BY id DESC LIMIT 10", (user,),
             ).fetchall()
             history = connection.execute(
                 "SELECT * FROM payments WHERE tg_id=? ORDER BY id DESC LIMIT 15", (user,),
             ).fetchall()
+        contact_email = resolve_contact_email(rows, {user: get_contact_email(user)}, user)
         owned = {}
         usage = subscription_usage(rows)
         for row in rows:
@@ -273,18 +363,38 @@ def register(app, config, bot, public_url, public_record):
         return web.json_response({
             "subscriptions": list(owned.values()), "requests": [dict(row) for row in applications],
             "payments": [payment_view(row) for row in history],
+            "contactEmail": contact_email,
             "rules": plain(payments.RULES_FULL), "ruleVersion": payments.RULES_VERSION,
             "accepted": payments._accepted(user), "support": payments.ADMIN_TG,
         })
+
+    async def update_my_contact(request):
+        data = await object_body(request)
+        email = normalize_contact_email(data.get("email"))
+        if not email:
+            raise WorkflowError("Введите корректный email.")
+        user = request["telegram_id"]
+        save_contact_email(user, email)
+        synced = 0
+        async with panel_session(config) as panel:
+            owned = [row for row in await client_records(panel) if telegram_id(row) == user]
+            for row in owned:
+                updated_comment = merge_comment_email(row.get("comment") or "", email)
+                await update_client_fields(panel, row, comment=updated_comment)
+                synced += 1
+        return web.json_response({"contactEmail": email, "synced": synced})
 
     async def request_access(request):
         data = await object_body(request)
         name = data.get("name")
         devices = data.get("devices")
         days = data.get("days")
+        contact_email = normalize_contact_email(data.get("email"))
         name = name.strip() if isinstance(name, str) else ""
         if not re.fullmatch(r"[A-Za-z .'-]{2,48}", name) or not re.search(r"[A-Za-z]", name):
             raise WorkflowError("Введите имя латиницей (от 2 до 48 знаков).")
+        if not contact_email:
+            raise WorkflowError("Введите корректный email.")
         if type(devices) is not int or devices not in (1, 2, 3, 5):
             raise WorkflowError("Выберите число устройств.")
         terms = {30:"1 месяц",90:"3 месяца",180:"6 месяцев",365:"1 год",0:"Бессрочно"}
@@ -294,13 +404,16 @@ def register(app, config, bot, public_url, public_record):
         try:
             with database() as connection:
                 row = connection.execute(
-                    "INSERT INTO miniapp_access_requests(telegram_id,name,devices,created_at,requested_days) VALUES (?,?,?,?,?)",
-                    (user, name.strip(), devices, int(time.time()), days),
+                    "INSERT INTO miniapp_access_requests(telegram_id,name,devices,created_at,requested_days,contact_email) VALUES (?,?,?,?,?,?)",
+                    (user, name.strip(), devices, int(time.time()), days, contact_email),
                 )
                 identifier = row.lastrowid
         except sqlite3.IntegrityError:
             raise WorkflowError("У вас уже есть открытая заявка.", 409)
-        delivered = await notify_admins(f"Новая заявка №{identifier} на доступ: {name.strip()}, устройств: {devices}. Срок: {terms[days]}.")
+        save_contact_email(user, contact_email)
+        delivered = await notify_admins(
+            f"Новая заявка №{identifier} на доступ: {name.strip()}, email: {contact_email}, устройств: {devices}. Срок: {terms[days]}."
+        )
         return web.json_response({"id": identifier, "notified": delivered}, status=201)
 
     async def admin_queue(request):
@@ -352,6 +465,12 @@ def register(app, config, bot, public_url, public_record):
         email = email.strip() if isinstance(email, str) else ""
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}", email):
             raise WorkflowError("Введите имя записи латиницей. Допустимы цифры и знаки _, ., @, -.")
+        if "contactEmail" in data:
+            contact_email = normalize_contact_email(data.get("contactEmail"))
+            if contact_email is None:
+                raise WorkflowError("Введите корректный email.")
+        else:
+            contact_email = (row["contact_email"] or "") or get_contact_email(user)
         async with panel_session(config) as panel:
             inbounds = await panel.get_inbounds(raise_on_error=True)
             groups = await panel.get_client_groups()
@@ -364,9 +483,11 @@ def register(app, config, bot, public_url, public_record):
                 raise WorkflowError("Заявка уже обрабатывается.", 409)
             uid = await panel.add_client(inbound_ids[0], email, traffic_gb=config.DEFAULT_TRAFFIC_GB,
                                          expire_days=days, tg_id=user, limit_ip=devices, group=group,
-                                         inbound_ids=inbound_ids)
+                                         inbound_ids=inbound_ids, comment=contact_email)
             if not uid:
                 raise WorkflowError("Панель не подтвердила создание. Сверьте запись перед повтором.", 502)
+        if contact_email:
+            save_contact_email(user, contact_email)
         access_status(identifier, "applying", "approved")
         await notify(user, f"Заявка №{identifier} одобрена. Ссылка доступна в разделе «Мои подписки».")
         return web.json_response({"status": "approved"})
@@ -489,6 +610,18 @@ def register(app, config, bot, public_url, public_record):
                 await update_client_fields(panel, row, limitIp=value)
             elif action == "group" and isinstance(value, str) and (not value or value in await panel.get_client_groups()):
                 await update_client_fields(panel, row, group=value)
+            elif action == "contact_email":
+                email = normalize_contact_email(value)
+                if email is None:
+                    raise WorkflowError("Введите корректный email.")
+                owner = telegram_id(row)
+                targets = [item for item in records if telegram_id(item) == owner] if owner > 0 else [row]
+                for target in targets:
+                    updated_comment = merge_comment_email(target.get("comment") or "", email)
+                    await update_client_fields(panel, target, comment=updated_comment)
+                if owner > 0:
+                    save_contact_email(owner, email)
+                return web.json_response({"ok": True, "contactEmail": email})
             elif action == "enabled" and type(value) is bool:
                 await update_client_fields(panel, row, enable=value)
             elif action == "term" and type(value) is int and value in (0, 1, 3, 6, 12):
@@ -711,6 +844,7 @@ def register(app, config, bot, public_url, public_record):
     app.add_routes([
         web.get("/api/profile", profile),
         web.get("/api/me/subscriptions", subscriptions),
+        web.post("/api/me/contact", update_my_contact),
         web.post("/api/me/requests", request_access),
         web.post("/api/me/rules", rules_accept),
         web.post(r"/api/me/subscriptions/{id:\d+}/payment", begin_payment),

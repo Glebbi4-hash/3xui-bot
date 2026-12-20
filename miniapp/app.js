@@ -36,6 +36,11 @@ function option(label, value) {
   return item;
 }
 
+function validEmail(value) {
+  const text = value.trim();
+  return text.length <= 120 && /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/.test(text);
+}
+
 function clientStatus(client) {
   const marker = element("span", undefined, "client-status-dot");
   const states = (group.value === "all" ? client.status : client.statusByGroup?.[group.value.slice(2)]) || [];
@@ -61,6 +66,7 @@ function paint() {
     const matchesGroup = group.value === "all" || client.records.some(record =>
       (record.group || "") === group.value.slice(2));
     return matchesGroup && (!search || String(client.telegram).includes(search) ||
+      (client.contactEmail || "").toLocaleLowerCase("ru").includes(search) ||
       client.records.some(record => (record.email || "").toLocaleLowerCase("ru").includes(search)));
   });
   byId("count").textContent = "Найдено: " + filtered.length;
@@ -207,7 +213,9 @@ async function openCard(id, name) {
       const row = element("article", undefined, "record");
       const summary = element("div", undefined, "record-summary");
       function updateSummary() {
-        summary.replaceChildren(element("p", record.group || "Без группы"), subscriptionSummary(record));
+        const meta = [record.group || "Без группы", record.contactEmail && ("Email: " + record.contactEmail)]
+          .filter(Boolean).join(" · ");
+        summary.replaceChildren(element("p", meta), subscriptionSummary(record));
       }
       updateSummary();
       row.append(element("h2", record.email), summary);
@@ -223,10 +231,10 @@ async function openCard(id, name) {
   }
 }
 
-function field(form, label, input, name) {
+function field(form, label, input, name, required = true) {
   const wrapper = element("label", label);
   input.name = name;
-  input.required = true;
+  input.required = required;
   wrapper.append(input);
   form.append(wrapper);
 }
@@ -264,17 +272,30 @@ async function addClient() {
     limit.append(...[1,2,3,5,0].map(value => option(value || "Без лимита", value)));
     field(form, "Устройства", limit, "limit");
     limit.value = "3";
+    const contact = element("input");
+    contact.type = "email";
+    contact.maxLength = 120;
+    contact.autocapitalize = "none";
+    contact.placeholder = "name@example.com";
+    field(form, "Контактный email (необязательно)", contact, "contactEmail", false);
     const submit = element("button", "Создать клиента");
     submit.type = "submit";
     actions(form, submit, cancel);
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled || active !== screen) return;
+      const contactEmail = contact.value.trim().toLowerCase();
+      if (contactEmail && !validEmail(contactEmail)) {
+        notice.textContent = "Введите корректный email.";
+        contact.focus();
+        return;
+      }
       submit.disabled = cancel.disabled = clientsBack.disabled = true;
       notice.textContent = "";
       try {
         const result = await api("clients", {email: email.value.trim(), inbound: Number(inbound.value),
-          group: clientGroup.value.slice(2), days: Number(days.value), limit: Number(limit.value)});
+          group: clientGroup.value.slice(2), days: Number(days.value), limit: Number(limit.value),
+          contactEmail});
         if (active !== screen) return;
         const newGroup = clientGroup.value;
         showDirectory();

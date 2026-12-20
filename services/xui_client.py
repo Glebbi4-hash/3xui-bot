@@ -109,7 +109,7 @@ class XUIClient:
             raise RuntimeError("3x-ui did not return client groups")
         return sorted({row["name"] for row in groups if row["name"]}, key=str.casefold)
 
-    async def add_client(self, inbound_id, email, traffic_gb=0, expire_days=0, tg_id=0, limit_ip=0, *, group=None, inbound_ids=None):
+    async def add_client(self, inbound_id, email, traffic_gb=0, expire_days=0, tg_id=0, limit_ip=0, *, group=None, inbound_ids=None, comment=""):
         import json as _json
         client_id = str(uuid.uuid4())
         inbounds = await self.get_inbounds()
@@ -134,6 +134,8 @@ class XUIClient:
         }
         if group is not None:
             payload["client"]["group"] = group
+        if comment:
+            payload["client"]["comment"] = comment
         result = await self._request("POST", "/panel/api/clients/add", json=payload)
         return client_id if result and result.get("success") else None
 

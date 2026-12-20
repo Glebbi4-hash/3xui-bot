@@ -15,7 +15,10 @@ import qrcode
 
 from services.client_directory import client_detail, client_records, grouped_clients, panel_session
 from services.subscriptions import subscription_id, telegram_id
-from miniapp_workflows import WorkflowError, register, subscription_usage
+from miniapp_workflows import (
+    WorkflowError, all_contact_emails, extract_comment_email, normalize_contact_email,
+    register, resolve_contact_email, subscription_usage,
+)
 
 PORT = 18791
 PUBLIC_URL = os.getenv("MINIAPP_URL", "https://panel.glebbi4.ru/bot-admin/")
@@ -63,12 +66,13 @@ def subscription_states(records, now_ms):
     return [label for index, label in enumerate(labels) if index in best.values()]
 
 
-def client_directory_entry(rows, now_ms):
+def client_directory_entry(rows, now_ms, contacts=None):
     groups = {}
     for row in rows:
         groups.setdefault(row.get("group") or "", []).append(row)
     return {
         "id": rows[0]["id"], "telegram": telegram_id(rows[0]),
+        "contactEmail": resolve_contact_email(rows, contacts),
         "records": [public_record(row) for row in rows],
         "subscriptions": len({subscription_id(row) for row in rows if subscription_id(row)}),
         "status": subscription_states(rows, now_ms),
@@ -114,8 +118,9 @@ def application(config, bot=None):
             records = await client_records(panel)
             groups = await panel.get_client_groups()
         now_ms = int(time.time() * 1000)
+        contacts = all_contact_emails()
         return web.json_response({
-            "clients": [client_directory_entry(rows, now_ms) for rows in grouped_clients(records)],
+            "clients": [client_directory_entry(rows, now_ms, contacts) for rows in grouped_clients(records)],
             "groups": groups,
             "defaultGroup": DEFAULT_GROUP,
         })
@@ -129,11 +134,16 @@ def application(config, bot=None):
                 return web.json_response({"error": "Клиент не найден."}, status=404)
             inbounds = {row["id"]: row.get("remark") for row in await panel.get_inbounds(raise_on_error=True)}
             usage = subscription_usage(rows)
+            contacts = all_contact_emails()
             result = []
             for row in rows:
                 detail = await client_detail(panel, row)
                 sub = subscription_id(row)
+                comment = row.get("comment") or ""
+                contact_email = extract_comment_email(comment) or contacts.get(telegram_id(row), "")
                 result.append({**public_record(row),
+                               "contactEmail": contact_email,
+                               "comment": comment,
                                "traffic": usage[sub or row["id"]],
                                "inbounds": [{"id": i, "name": inbounds.get(i) or f"Инбаунд {i}"}
                                             for i in detail.get("inboundIds") or []],
@@ -177,6 +187,9 @@ def application(config, bot=None):
             valid = False
         if not valid:
             return web.json_response({"error": "Проверьте поля формы."}, status=400)
+        contact_email = normalize_contact_email(data.get("contactEmail", ""))
+        if contact_email is None:
+            return web.json_response({"error": "Введите корректный email."}, status=400)
         async with panel_session(config) as panel:
             groups = await panel.get_client_groups()
             inbounds = await panel.get_inbounds(raise_on_error=True)
@@ -186,7 +199,7 @@ def application(config, bot=None):
                 return web.json_response({"error": "Группа или инбаунд изменились. Откройте форму заново."}, status=400)
             if any(row.get("email", "").casefold() == email.casefold() for row in await client_records(panel)):
                 return web.json_response({"error": "Запись с таким именем уже существует."}, status=409)
-            uid = await panel.add_client(inbound_id, email, expire_days=days, limit_ip=limit, group=group)
+            uid = await panel.add_client(inbound_id, email, expire_days=days, limit_ip=limit, group=group, comment=contact_email)
             if not uid:
                 raise RuntimeError("Client creation failed")
         return web.json_response({"email": email}, status=201)

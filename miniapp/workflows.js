@@ -418,6 +418,50 @@ function addRecordActions(parent, record, updateSummary) {
       updateSummary();
     }, "Новый срок считается от даты сохранения.");
   });
+  const showContactEmail = settingsRow("Контактный email", () => record.contactEmail || "Не указан", () => {
+    if (busy) return;
+    editVersion++;
+    message.textContent = "";
+    const input = element("input");
+    input.type = "email";
+    input.maxLength = 120;
+    input.autocapitalize = "none";
+    input.placeholder = "name@example.com";
+    input.value = record.contactEmail || "";
+    input.setAttribute("aria-label", "Контактный email");
+    const save = button("Сохранить", () => {
+      const value = input.value.trim().toLowerCase();
+      if (value && !validEmail(value)) {
+        message.textContent = "Введите корректный email.";
+        input.focus();
+        return;
+      }
+      return apply(save, "contact_email", value, result => {
+        record.contactEmail = result.contactEmail;
+        showContactEmail();
+        updateSummary();
+        closeEditor();
+        message.textContent = value ? "Контактный email сохранён." : "Контактный email очищен.";
+        load(false).catch(() => {});
+      });
+    });
+    const controls = [save];
+    if (record.contactEmail) {
+      const clear = button("Очистить", () => apply(clear, "contact_email", "", () => {
+        record.contactEmail = "";
+        showContactEmail();
+        updateSummary();
+        closeEditor();
+        message.textContent = "Контактный email очищен.";
+        load(false).catch(() => {});
+      }));
+      controls.push(clear);
+    }
+    controls.push(button("Отмена", closeEditor));
+    editor.replaceChildren(input);
+    actions(editor, ...controls);
+    input.focus();
+  });
 
   const accessLabel = () => record.enable ? "Приостановить доступ" : "Возобновить доступ";
   const access = button(accessLabel(), () => apply(access, "enabled", !record.enable, () => {
@@ -499,7 +543,8 @@ async function userHome(showRequests = false) {
       if (row.expiryTime) actions(item, button("Продлить", () => renew(row, data)));
       page.add(item);
     }
-    page.add(accessForm(page));
+    page.add(contactEmailSection(page, data.contactEmail || "", data.subscriptions.length > 0));
+    page.add(accessForm(page, data.contactEmail || ""));
     if (data.requests.length) {
       const history = element("details", undefined, "server-panel broadcast-section");
       history.open = showRequests === true;
@@ -537,7 +582,55 @@ async function userHome(showRequests = false) {
   }
 }
 
-function accessForm(page) {
+function contactEmailSection(page, currentEmail, hasSubscriptions) {
+  const section = element("details", undefined, "server-panel broadcast-section contact-email");
+  section.open = hasSubscriptions && !currentEmail;
+  section.append(element("summary", currentEmail ? "Контактный email · " + currentEmail : "Контактный email · не указан"));
+  const form = element("form");
+  const input = element("input");
+  input.type = "email";
+  input.maxLength = 120;
+  input.autocapitalize = "none";
+  input.placeholder = "name@example.com";
+  input.value = currentEmail;
+  input.setAttribute("aria-describedby", "contact-email-hint contact-email-error");
+  field(form, "Email для связи", input, "contactEmail");
+  const hint = element("small", "Резервный канал связи, если Telegram будет недоступен.");
+  hint.id = "contact-email-hint";
+  form.append(hint);
+  const error = element("small");
+  error.id = "contact-email-error";
+  error.setAttribute("aria-live", "polite");
+  error.style.color = "#ffb6a8";
+  error.hidden = true;
+  form.append(error);
+  function checkEmail(showEmpty = false) {
+    const value = input.value.trim();
+    const ok = validEmail(value);
+    const invalid = !ok && (Boolean(value) || showEmpty);
+    error.textContent = invalid ? "Введите корректный email." : "";
+    error.hidden = !invalid;
+    input.setAttribute("aria-invalid", String(invalid));
+    return ok;
+  }
+  input.oninput = () => checkEmail();
+  const submit = element("button", "Сохранить email");
+  submit.type = "submit";
+  form.append(submit);
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (submit.disabled || !checkEmail(true)) return;
+    submitOperation(submit, "me/contact", {email: input.value.trim().toLowerCase()}, async () => {
+      if (!page.active()) return;
+      await userHome();
+      notice.textContent = "Контактный email сохранён.";
+    });
+  };
+  section.append(form);
+  return section;
+}
+
+function accessForm(page, initialEmail = "") {
   const section = element("details", undefined, "server-panel broadcast-section subscription-access");
   section.append(element("summary", "Запросить доступ"));
   const form = element("form");
@@ -565,6 +658,34 @@ function accessForm(page) {
   }
   name.oninput = () => validateName();
 
+  const emailInput = element("input");
+  emailInput.type = "email";
+  emailInput.maxLength = 120;
+  emailInput.autocapitalize = "none";
+  emailInput.placeholder = "name@example.com";
+  emailInput.value = initialEmail;
+  emailInput.setAttribute("aria-describedby", "access-email-hint access-email-error");
+  field(form, "Email", emailInput, "email");
+  const emailHint = element("small", "Резервный канал связи, если Telegram будет недоступен.");
+  emailHint.id = "access-email-hint";
+  form.append(emailHint);
+  const emailError = element("small");
+  emailError.id = "access-email-error";
+  emailError.setAttribute("aria-live", "polite");
+  emailError.style.color = "#ffb6a8";
+  emailError.hidden = true;
+  form.append(emailError);
+  function validateEmail(showEmpty = false) {
+    const value = emailInput.value.trim();
+    const valid = validEmail(value);
+    const invalid = !valid && (Boolean(value) || showEmpty);
+    emailError.textContent = invalid ? "Введите корректный email." : "";
+    emailError.hidden = !invalid;
+    emailInput.setAttribute("aria-invalid", String(invalid));
+    return valid;
+  }
+  emailInput.oninput = () => validateEmail();
+
   field(form, "Устройства", choice([1,2,3,5].map(x => [x,x]), 3), "devices");
   field(form, "Срок подписки", choice([["","Выберите срок"], ...accessTerms]), "days");
   form.elements.name.maxLength = 48;
@@ -573,10 +694,15 @@ function accessForm(page) {
   form.append(submit);
   form.onsubmit = event => {
     event.preventDefault();
-    if (submit.disabled || !validateName(true)) return;
+    const nameOk = validateName(true);
+    const emailOk = validateEmail(true);
+    if (submit.disabled || !nameOk || !emailOk) return;
     if (!form.elements.days.value) return;
     submitOperation(submit, "me/requests", {
-      name:form.elements.name.value, devices:Number(form.elements.devices.value), days:Number(form.elements.days.value),
+      name: form.elements.name.value,
+      email: emailInput.value.trim().toLowerCase(),
+      devices: Number(form.elements.devices.value),
+      days: Number(form.elements.days.value),
     },
       async result => {
         if (!page.active()) return;
@@ -696,6 +822,13 @@ async function approveForm(row) {
     email.pattern = "[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,99}";
     email.title = "Начните с латинской буквы или цифры. Допустимы знаки _, ., @, -.";
     field(form, "Имя записи в 3x-ui", email, "email");
+    const contactInput = element("input");
+    contactInput.type = "email";
+    contactInput.maxLength = 120;
+    contactInput.autocapitalize = "none";
+    contactInput.placeholder = "name@example.com";
+    contactInput.value = row.contact_email || "";
+    field(form, "Контактный email (в комментарий 3x-ui)", contactInput, "contactEmail", false);
     const inboundField = element("fieldset", undefined, "client-inbounds");
     inboundField.append(element("legend", "Инбаунды"));
     const inboundList = element("div", undefined, "client-inbound-list");
@@ -728,8 +861,14 @@ async function approveForm(row) {
         inboundChoices[0]?.check.focus();
         return;
       }
+      const contactEmail = contactInput.value.trim().toLowerCase();
+      if (contactEmail && !validEmail(contactEmail)) {
+        page.report("Введите корректный email.");
+        contactInput.focus();
+        return;
+      }
       submitOperation(submit, "queue/requests/" + row.id, {
-        action:"approve", email:email.value.trim(), inbounds, group:form.elements.group.value.slice(2),
+        action:"approve", email:email.value.trim(), contactEmail, inbounds, group:form.elements.group.value.slice(2),
         days:Number(form.elements.days.value), devices:Number(form.elements.devices.value),
       }, queue);
     };
@@ -747,8 +886,9 @@ async function queue() {
     if (!data.requests.length) page.add(element("p", "Заявок пока нет."));
     for (const row of data.requests) {
       const created = formatStamp(row.created_at);
+      const emailLine = row.contact_email ? "\nEmail: " + row.contact_email : "";
       const item = card("№" + row.id + " · " + row.name,
-        (statuses[row.status] || row.status) + " · устройств: " + row.devices + requestedTerm(row) + (created ? "\n" + created : ""));
+        (statuses[row.status] || row.status) + " · устройств: " + row.devices + requestedTerm(row) + emailLine + (created ? "\n" + created : ""));
       if (row.status === "pending") {
         const reject = button("Отклонить", async () => {
           if (await confirmAction("Отклонить заявку?")) await submitOperation(reject, "queue/requests/" + row.id, {action:"reject"}, queue);
