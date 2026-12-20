@@ -5,7 +5,7 @@ Telegram-бот для управления панелью 3x-ui v3.x: онбо�
 ## Окружение
 
 - Python 3.12, aiogram 3, aiohttp (GleBot Mini App), apscheduler 3.10.4 (`AsyncIOScheduler`)
-- Основной сервер: Ubuntu 24.04 (`sub.glebbi4.ru` / PRX-NEW, `3x-ui 3.12.0`), путь `/opt/3xui-bot/`, systemd-сервис `3xui-bot.service`
+- Основной сервер: Ubuntu 24.04 (`panel.glebbi4.ru` / PRX, `3x-ui 3.12.0`), путь `/opt/3xui-bot/`, systemd-сервис `3xui-bot.service`
 - Mini App (GleBot App): встроенный сервер в `mini_app.py` на `127.0.0.1:18791`, проксируется Nginx по `/bot-admin/`
 - Репозиторий: `github.com/Glebbi4-hash/3xui-bot`
 - Тестовый пользователь (не админ): Telegram ID `8854468313` — для проверки пользовательских сценариев

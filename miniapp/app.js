@@ -299,3 +299,5 @@ async function addClient() {
 query.oninput = paint;
 group.onchange = paint;
 byId("new").onclick = addClient;
+notice.title = "Нажмите, чтобы скрыть";
+notice.onclick = () => { if (notice.textContent) notice.textContent = ""; };

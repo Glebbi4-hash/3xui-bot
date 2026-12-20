@@ -4,6 +4,7 @@ import hmac
 import io
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from services.subscriptions import subscription_id, telegram_id
 from miniapp_workflows import WorkflowError, register, subscription_usage
 
 PORT = 18791
-PUBLIC_URL = "https://sub.glebbi4.ru/bot-admin/"
+PUBLIC_URL = os.getenv("MINIAPP_URL", "https://panel.glebbi4.ru/bot-admin/")
 DEFAULT_GROUP = "VLESS PRX"
 ASSETS = Path(__file__).with_name("miniapp")
 logger = logging.getLogger(__name__)

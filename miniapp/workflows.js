@@ -44,7 +44,10 @@ function choice(items, selected) {
 }
 
 function confirmAction(message) {
-  if (tg?.isVersionAtLeast?.("6.2")) {
+  const hasTelegramBridge = window.parent !== window
+    || Boolean(window.TelegramWebviewProxy)
+    || Boolean(window.external?.notify);
+  if (hasTelegramBridge && tg?.isVersionAtLeast?.("6.2")) {
     return new Promise(resolve => tg.showConfirm(message, resolve));
   }
   return Promise.resolve(window.confirm(message));
@@ -73,8 +76,14 @@ function subscriptionQrControls(parent, path) {
   status.setAttribute("role", "status");
   const save = button("Сохранить QR-код", saveQr);
   const view = button("QR-код", showQr);
+  const preview = element("div", undefined, "qr-preview");
+  preview.id = "user-qr-" + path.replace(/\W+/g, "-");
+  preview.hidden = true;
+  view.setAttribute("aria-controls", preview.id);
+  view.setAttribute("aria-expanded", "false");
   let png;
   let loading;
+  let rendered = false;
 
   function prepare() {
     if (png) return Promise.resolve(png);
@@ -88,17 +97,28 @@ function subscriptionQrControls(parent, path) {
   }
 
   async function showQr() {
+    if (!preview.hidden) {
+      preview.hidden = true;
+      view.setAttribute("aria-expanded", "false");
+      return;
+    }
     view.disabled = true;
     try {
-      const url = URL.createObjectURL(await prepare());
-      const image = element("img");
-      image.alt = "QR-код подписки";
-      image.onload = image.onerror = () => URL.revokeObjectURL(url);
-      image.src = url;
-      parent.append(image);
-      view.remove();
+      if (!rendered) {
+        const url = URL.createObjectURL(await prepare());
+        const image = element("img");
+        image.alt = "QR-код подписки";
+        image.onload = image.onerror = () => URL.revokeObjectURL(url);
+        image.src = url;
+        preview.append(image);
+        parent.append(preview);
+        rendered = true;
+      }
+      preview.hidden = false;
+      view.setAttribute("aria-expanded", "true");
     } catch (error) {
       status.textContent = error.message;
+    } finally {
       view.disabled = false;
     }
   }
@@ -433,6 +453,16 @@ function requestedTerm(row) {
   return term ? " · Запрошенный срок: " + term[1] : "";
 }
 
+function formatStamp(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  const ms = num < 1e12 ? num * 1000 : num;
+  return new Intl.DateTimeFormat("ru", {
+    timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit",
+  }).format(ms) + " МСК";
+}
+
 function subscriptionSummary(row) {
   const state = !row.enable ? "paused" : row.expiryTime > 0 && row.expiryTime <= Date.now() ? "expired" : "active";
   const expiry = row.expiryTime > 0 ? new Intl.DateTimeFormat("ru", {timeZone:"Europe/Moscow"}).format(row.expiryTime)
@@ -474,14 +504,31 @@ async function userHome(showRequests = false) {
       const history = element("details", undefined, "server-panel broadcast-section");
       history.open = showRequests === true;
       history.append(element("summary", "Мои заявки · " + data.requests.length));
-      for (const item of data.requests) history.append(card("Заявка №" + item.id, (statuses[item.status] || item.status) + requestedTerm(item)));
+      for (const item of data.requests) {
+        const created = formatStamp(item.created_at);
+        history.append(card("Заявка №" + item.id,
+          (statuses[item.status] || item.status) + requestedTerm(item) + (created ? "\n" + created : "")));
+      }
       page.add(history);
     }
     if (data.payments.length) {
       const history = element("details", undefined, "server-panel broadcast-section");
+      history.open = showRequests !== true && data.payments.some(item => item.status === "pending");
       history.append(element("summary", "История платежей · " + data.payments.length));
       for (const item of data.payments) {
-        history.append(card("Взнос №" + item.id, item.amount + " ₽ · " + (statuses[item.status] || item.status)));
+        const created = formatStamp(item.created_at);
+        const entry = card("Взнос №" + item.id,
+          item.amount + " ₽ · " + (statuses[item.status] || item.status) + (created ? "\n" + created : ""));
+        if (item.status === "pending") {
+          const open = button("Открыть платёж", () => openPayment(item.id));
+          const cancel = button("Отменить", async () => {
+            if (await confirmAction("Отменить взнос №" + item.id + "?")) {
+              await submitOperation(cancel, "me/payments/" + item.id, {action: "cancel"}, () => userHome());
+            }
+          });
+          actions(entry, open, cancel);
+        }
+        history.append(entry);
       }
       page.add(history);
     }
@@ -541,24 +588,52 @@ function accessForm(page) {
   return section;
 }
 
-async function openCharge(row) {
+function renderCharge(page, data) {
+  const created = formatStamp(data.created_at);
+  const subtitle = [data.email, data.amount + " ₽", statuses[data.status] || data.status].filter(Boolean).join(" · ")
+    + (created ? "\n" + created : "");
+  const item = card("Взнос №" + data.id, subtitle);
+  const controls = [];
+  if (data.status === "pending") {
+    if (data.phone) {
+      item.append(element("p", [data.phone, data.recipient, data.bank,
+        data.reference && ("Комментарий: " + data.reference)].filter(Boolean).join("\n"), "lines"));
+      const claim = button("Я оплатил", () => submitOperation(claim, "me/payments/" + data.id, {action: "claim"}, () => userHome()));
+      controls.push(claim);
+    } else {
+      item.append(element("p", "Оплата пока не настроена. Напишите администратору."));
+    }
+    const cancel = button("Отменить", async () => {
+      if (await confirmAction("Отменить взнос №" + data.id + "?")) {
+        await submitOperation(cancel, "me/payments/" + data.id, {action: "cancel"}, () => userHome());
+      }
+    });
+    controls.push(cancel);
+  }
+  controls.push(button("Назад", () => userHome()));
+  actions(item, ...controls);
+  page.add(item);
+}
+
+async function loadCharge(request) {
   const page = view("Членский взнос");
   page.report("Загружаем реквизиты…");
   try {
-    const data = await api("me/subscriptions/" + row.id + "/payment", {});
+    const data = await request();
+    if (!page.active()) return;
     page.report("");
-    const item = card("Взнос №" + data.id, data.amount + " ₽ · " + (statuses[data.status] || data.status));
-    if (data.status === "pending") {
-      item.append(element("p", [data.phone, data.recipient, data.bank, "Комментарий: " + data.reference].filter(Boolean).join("\n"), "lines"));
-      for (const [label, action] of [["Я оплатил", "claim"],["Отменить", "cancel"]]) {
-        const control = button(label, () => submitOperation(control, "me/payments/" + data.id, {action}, userHome));
-        item.append(control);
-      }
-    }
-    page.add(item);
+    renderCharge(page, data);
   } catch (error) {
     page.report(error.message);
   }
+}
+
+function openCharge(row) {
+  return loadCharge(() => api("me/subscriptions/" + row.id + "/payment", {}));
+}
+
+function openPayment(paymentId) {
+  return loadCharge(() => api("me/payments/" + paymentId));
 }
 
 function renew(row, data) {
@@ -671,7 +746,9 @@ async function queue() {
     page.add(element("h2", "Заявки на доступ"));
     if (!data.requests.length) page.add(element("p", "Заявок пока нет."));
     for (const row of data.requests) {
-      const item = card("№" + row.id + " · " + row.name, (statuses[row.status] || row.status) + " · устройств: " + row.devices + requestedTerm(row));
+      const created = formatStamp(row.created_at);
+      const item = card("№" + row.id + " · " + row.name,
+        (statuses[row.status] || row.status) + " · устройств: " + row.devices + requestedTerm(row) + (created ? "\n" + created : ""));
       if (row.status === "pending") {
         const reject = button("Отклонить", async () => {
           if (await confirmAction("Отклонить заявку?")) await submitOperation(reject, "queue/requests/" + row.id, {action:"reject"}, queue);
@@ -687,7 +764,9 @@ async function queue() {
     page.add(element("h2", "Платежи"));
     if (!data.payments.length) page.add(element("p", "Платежей пока нет."));
     for (const row of data.payments) {
-      const item = card("Взнос №" + row.id + " · " + row.email, row.amount + " ₽ · " + (statuses[row.status] || row.status));
+      const created = formatStamp(row.created_at);
+      const item = card("Взнос №" + row.id + " · " + row.email,
+        row.amount + " ₽ · " + (statuses[row.status] || row.status) + (created ? "\n" + created : ""));
       if (row.status === "claimed") {
         const controls = [];
         for (const [label, action] of [["Взнос получен", "approve"],["Отклонить", "reject"]]) {

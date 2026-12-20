@@ -410,6 +410,17 @@ def register(app, config, bot, public_url, public_record):
         return web.json_response({**payment_view(existing), "phone": payments.PAY_PHONE, "bank": payments.PAY_BANK,
                                   "recipient": payments.PAY_NAME, "reference": f"Взнос {existing['id']}"})
 
+    async def payment_details(request):
+        identifier = int(request.match_info["id"])
+        row = payments._payment(identifier)
+        if not row or row["tg_id"] != request["telegram_id"]:
+            raise WorkflowError("Платёж не найден.", 404)
+        result = payment_view(row)
+        if row["status"] == "pending" and payments.PAY_PHONE:
+            result.update(phone=payments.PAY_PHONE, bank=payments.PAY_BANK,
+                          recipient=payments.PAY_NAME, reference=f"Взнос {row['id']}")
+        return web.json_response(result)
+
     async def payment_action(request):
         identifier = int(request.match_info["id"])
         data = await object_body(request)
@@ -486,14 +497,9 @@ def register(app, config, bot, public_url, public_record):
                 return web.json_response({"ok": True, "expiryTime": expiry})
             elif action == "expiry" and type(value) is int and int(time.time() * 1000) < value < int(time.time() * 1000) + 10 * 365 * DAY_MS:
                 await update_client_fields(panel, row, expiryTime=value)
-            elif action in ("attach", "detach", "profile-link") and type(value) is int:
+            elif action in ("attach", "detach") and type(value) is int:
                 detail = await client_detail(panel, row)
                 attached = value in (detail.get("inboundIds") or ())
-                if action == "profile-link":
-                    if not attached or not row.get("uuid"):
-                        raise WorkflowError("Профиль не найден.", 404)
-                    url = await panel.get_client_link(value, row["uuid"])
-                    return web.json_response({"url": url})
                 inbounds = await panel.get_inbounds(raise_on_error=True)
                 if not any(item["id"] == value and (attached or item.get("enable")) for item in inbounds):
                     raise WorkflowError("Инбаунд недоступен.")
@@ -687,17 +693,6 @@ def register(app, config, bot, public_url, public_record):
     async def broadcast_status(request):
         return web.json_response(broadcast_result)
 
-    async def broadcast_test(request):
-        data = await object_body(request)
-        if not bot or data.get("confirm") is not True:
-            raise WorkflowError("Подтвердите тестовую отправку.")
-        content = announcement_content(data)
-        try:
-            await send_announcement(request["telegram_id"], content)
-        except TelegramAPIError:
-            raise WorkflowError("Telegram не принял тестовое сообщение.", 502)
-        return web.json_response({"ok": True})
-
     tasks = set()
 
     async def stop_tasks(_app):
@@ -719,6 +714,7 @@ def register(app, config, bot, public_url, public_record):
         web.post("/api/me/requests", request_access),
         web.post("/api/me/rules", rules_accept),
         web.post(r"/api/me/subscriptions/{id:\d+}/payment", begin_payment),
+        web.get(r"/api/me/payments/{id:\d+}", payment_details),
         web.post(r"/api/me/payments/{id:\d+}", payment_action),
         web.get("/api/queue", admin_queue),
         web.post(r"/api/queue/requests/{id:\d+}", decide_access),
@@ -731,5 +727,4 @@ def register(app, config, bot, public_url, public_record):
         web.get("/api/broadcast", broadcast_view),
         web.post("/api/broadcast", broadcast_send),
         web.get("/api/broadcast/status", broadcast_status),
-        web.post("/api/broadcast/test", broadcast_test),
     ])
