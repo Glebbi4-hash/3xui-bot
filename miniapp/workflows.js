@@ -816,7 +816,7 @@ async function userHome(showRequests = false) {
     }
     footer.append(
       button("Правила", () => openRulesView(data)),
-      button("Поддержка", () => tg.openTelegramLink("https://t.me/" + data.support)),
+      button("Поддержка", () => openSupportView(data)),
     );
     page.add(footer);
   } catch (error) {
@@ -1070,6 +1070,53 @@ function openRulesView(data) {
     actions(rules, supportBtn);
   }
   page.add(rules);
+}
+
+function openSupportView(data) {
+  document.documentElement.dataset.section = "help";
+  const page = view("Поддержка");
+  const back = button("← Назад в кабинет", () => userHome());
+  back.className = "client-back-btn";
+  page.add(back);
+
+  const handle = (data.support || "").replace(/^@/, "");
+  const contactText = handle
+    ? "По вопросам подключения, доступа и оплаты напишите администратору @" + handle + ".\nЕсли вопрос по оплате, укажите номер платежа («Взнос №…»)."
+    : "По вопросам подключения, доступа и оплаты обратитесь к администратору бота.";
+  const contact = card("Связаться с администратором", contactText);
+  if (handle) {
+    const openChat = button("Открыть чат с @" + handle, () => tg.openTelegramLink("https://t.me/" + handle));
+    openChat.className = "btn-primary";
+    const copyHandle = button("Скопировать @" + handle, async () => {
+      try {
+        await navigator.clipboard.writeText("@" + handle);
+        notice.textContent = "Контакт @" + handle + " скопирован.";
+      } catch {
+        notice.textContent = "Не удалось скопировать контакт.";
+      }
+    });
+    actions(contact, openChat, copyHandle);
+  }
+  page.add(contact);
+
+  const faqItems = [
+    ["Не подключается на мобильном интернете",
+      "Обновите подписку в приложении (OneOk или Happ), чтобы загрузились актуальные настройки и маршрутизация."],
+    ["Банки или сервисы РФ предупреждают о VPN",
+      "Обновите подписку: для российских банков и сервисов настроен прямой выход (Direct)."],
+    ["Как перенести подписку на другое устройство",
+      "В «Личном кабинете» нажмите «Копировать ссылку» или откройте «QR» и нажмите «Поделиться»."],
+  ];
+  const group = element("div", undefined, "compact-group");
+  for (const [question, answer] of faqItems) {
+    const acc = element("details", undefined, "compact-acc");
+    acc.append(accSummary(question));
+    const inner = element("div", undefined, "compact-acc-body");
+    inner.append(element("p", answer, "lines"));
+    acc.append(inner);
+    group.append(acc);
+  }
+  page.add(group);
 }
 
 async function approveForm(row) {
