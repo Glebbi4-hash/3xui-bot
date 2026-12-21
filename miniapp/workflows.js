@@ -333,8 +333,11 @@ function addInboundField(parent, record, clientId) {
 }
 
 function addRecordActions(parent, record, updateSummary) {
-  const panel = element("details", undefined, "record-settings");
-  panel.append(element("summary", "Настройки записи"));
+  const group = element("div", undefined, "compact-group record-settings-group");
+  const panel = element("details", undefined, "compact-acc record-settings");
+  panel.append(accSummary("Настройки записи"));
+  const panelBody = element("div", undefined, "compact-acc-body");
+  panel.append(panelBody);
   const path = "clients/" + record.id + "/actions";
   const list = element("div", undefined, "record-setting-list");
   const editor = element("div", undefined, "record-setting-editor");
@@ -507,8 +510,9 @@ function addRecordActions(parent, record, updateSummary) {
     message.textContent = "Статус доступа обновлён.";
   }, accessLabel() + " для «" + record.email + "»?"));
 
-  const extra = element("details", undefined, "record-settings-extra");
-  extra.append(element("summary", "Дополнительные действия"));
+  const extra = element("details", undefined, "compact-acc record-settings-extra");
+  extra.append(accSummary("Дополнительные действия"));
+  const extraBody = element("div", undefined, "compact-acc-body");
   const reset = button("Сбросить трафик", () => apply(reset, "reset", null, () => {
     message.textContent = "Счётчики трафика сброшены.";
   }, "Обнулить счётчики трафика записи «" + record.email + "»?"));
@@ -518,12 +522,16 @@ function addRecordActions(parent, record, updateSummary) {
     if (!cards?.children.length) showDirectory();
     load(false).catch(error => { notice.textContent = error.message; });
   }, "Удалить запись «" + record.email + "» из 3x-ui? Доступ по этой записи будет потерян."));
-  remove.className = "server-danger";
-  actions(extra, access, reset, remove);
-  panel.append(list);
-  addInboundField(panel, record, record.id);
+  remove.className = "server-danger sub-renew-btn";
+  const extraControls = element("div", undefined, "sub-actions-grid");
+  extraControls.append(access, reset, remove);
+  extraBody.append(extraControls);
+  extra.append(extraBody);
+  panelBody.append(list);
+  addInboundField(panelBody, record, record.id);
   panel.addEventListener("toggle", () => { if (!panel.open) closeEditor(); });
-  parent.append(panel, extra, message);
+  group.append(panel, extra);
+  parent.append(group, message);
 }
 
 const accessTerms = [[30,"1 месяц"],[90,"3 месяца"],[180,"6 месяцев"],[365,"1 год"],[0,"Бессрочно"]];
@@ -1193,7 +1201,9 @@ async function approveForm(row) {
     field(form, "Устройства", choice([0,1,2,3,5].map(x => [x,x || "Без лимита"]),row.devices), "devices");
     const submit = element("button", "Одобрить и создать клиента");
     submit.type = "submit";
-    actions(form, submit, button("Отмена", () => { if (!submit.disabled) queue(); }));
+    const formActions = element("div", undefined, "wizard-actions");
+    formActions.append(submit, button("Отмена", () => { if (!submit.disabled) queue(); }));
+    form.append(formActions);
     form.onsubmit = event => {
       event.preventDefault();
       if (submit.disabled || !page.active()) return;
@@ -1224,47 +1234,66 @@ async function queue() {
   try {
     const data = await api("queue");
     page.report("");
-    page.add(element("h2", "Заявки на доступ"));
-    if (!data.requests.length) page.add(element("p", "Заявок пока нет."));
+    const group = element("div", undefined, "compact-group");
+
+    const requestsAcc = element("details", undefined, "compact-acc");
+    requestsAcc.open = data.requests.some(row => row.status === "pending" || row.status === "applying");
+    requestsAcc.append(accSummary("Заявки на доступ", data.requests.length));
+    const requestsBody = element("div", undefined, "compact-acc-body");
+    if (!data.requests.length) requestsBody.append(element("p", "Заявок пока нет.", "server-muted"));
     for (const row of data.requests) {
       const created = formatStamp(row.created_at);
       const emailLine = row.contact_email ? "\nEmail: " + row.contact_email : "";
       const item = card("№" + row.id + " · " + row.name,
         (statuses[row.status] || row.status) + " · устройств: " + row.devices + requestedTerm(row) + emailLine + (created ? "\n" + created : ""));
       if (row.status === "pending") {
+        const approveBtn = button("Настроить и одобрить", () => approveForm(row));
+        approveBtn.classList.add("btn-primary");
         const reject = button("Отклонить", async () => {
           if (await confirmAction("Отклонить заявку?")) await submitOperation(reject, "queue/requests/" + row.id, {action:"reject"}, queue);
         });
-        actions(item, button("Настроить и одобрить", () => approveForm(row)), reject);
+        const controls = element("div", undefined, "sub-actions-grid");
+        controls.append(approveBtn, reject);
+        item.append(controls);
       } else if (row.status === "applying") {
         const reconcile = button("Сверить с панелью", () => submitOperation(reconcile, "queue/requests/" + row.id,
           {action:"reconcile"}, queue));
         item.append(reconcile);
       }
-      page.add(item);
+      requestsBody.append(item);
     }
-    page.add(element("h2", "Платежи"));
-    if (!data.payments.length) page.add(element("p", "Платежей пока нет."));
+    requestsAcc.append(requestsBody);
+
+    const paymentsAcc = element("details", undefined, "compact-acc");
+    paymentsAcc.open = data.payments.some(row => row.status === "claimed" || row.status === "applying");
+    paymentsAcc.append(accSummary("Платежи", data.payments.length));
+    const paymentsBody = element("div", undefined, "compact-acc-body");
+    if (!data.payments.length) paymentsBody.append(element("p", "Платежей пока нет.", "server-muted"));
     for (const row of data.payments) {
       const created = formatStamp(row.created_at);
       const item = card("Взнос №" + row.id + " · " + row.email,
         row.amount + " ₽ · " + (statuses[row.status] || row.status) + (created ? "\n" + created : ""));
       if (row.status === "claimed") {
-        const controls = [];
+        const controls = element("div", undefined, "sub-actions-grid");
         for (const [label, action] of [["Взнос получен", "approve"],["Отклонить", "reject"]]) {
           const control = button(label, async () => {
             if (await confirmAction(label + " · №" + row.id + "?")) await submitOperation(control, "queue/payments/" + row.id, {action}, queue);
           });
-          controls.push(control);
+          if (action === "approve") control.classList.add("btn-primary");
+          controls.append(control);
         }
-        actions(item, ...controls);
+        item.append(controls);
       } else if (row.status === "applying") {
         const reconcile = button("Сверить срок", () => submitOperation(reconcile, "queue/payments/" + row.id,
           {action:"reconcile"}, queue));
         item.append(reconcile);
       }
-      page.add(item);
+      paymentsBody.append(item);
     }
+    paymentsAcc.append(paymentsBody);
+
+    group.append(requestsAcc, paymentsAcc);
+    page.add(group);
   } catch (error) { page.report(error.message); }
 }
 

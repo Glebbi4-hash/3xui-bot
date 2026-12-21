@@ -113,6 +113,7 @@ function showDirectory() {
 }
 
 function showDetail(title, {backToClients = false} = {}) {
+  document.querySelector(".qr-modal-backdrop")?.remove();
   screen++;
   if (!directory.hidden) lastScroll = window.scrollY;
   clientsBack.hidden = !backToClients;
@@ -134,7 +135,7 @@ function addSubscriptionClipboard(row, record, active) {
     if (active === screen) notice.textContent = text;
   };
 
-  const copy = element("button", "Копировать подписку", "btn-primary");
+  const copy = element("button", "Копировать ссылку", "btn-primary");
   copy.type = "button";
   copy.onclick = async () => {
     try {
@@ -145,61 +146,12 @@ function addSubscriptionClipboard(row, record, active) {
     }
   };
 
-  const qr = element("button", "QR");
-  qr.type = "button";
-  qr.setAttribute("aria-label", "Показать QR-код");
-  const preview = element("div", undefined, "qr-preview");
-  preview.id = "admin-qr-" + record.id;
-  preview.hidden = true;
-  qr.setAttribute("aria-controls", preview.id);
-  qr.setAttribute("aria-expanded", "false");
-  let png;
-
-  const copyQr = element("button", "Копировать QR-код");
-  copyQr.type = "button";
-  copyQr.onclick = async () => {
-    if (typeof ClipboardItem !== "function" || !navigator.clipboard?.write) {
-      report("В этой версии Telegram копирование изображений недоступно.");
-      return;
-    }
-    try {
-      await navigator.clipboard.write([new ClipboardItem({"image/png": png})]);
-      report("QR-код скопирован как изображение.");
-    } catch {
-      report("Не удалось скопировать QR-код.");
-    }
-  };
-
-  qr.onclick = async () => {
-    if (!preview.hidden) {
-      preview.hidden = true;
-      qr.setAttribute("aria-expanded", "false");
-      return;
-    }
-    qr.disabled = true;
-    try {
-      if (!png) {
-        png = await privateAsset("clients/" + record.id + "/qr");
-        if (active !== screen) return;
-        const url = URL.createObjectURL(png);
-        const image = element("img");
-        image.alt = "QR-код подписки";
-        image.width = 224;
-        image.onload = image.onerror = () => URL.revokeObjectURL(url);
-        image.src = url;
-        preview.append(image, copyQr);
-      }
-      preview.hidden = false;
-      qr.setAttribute("aria-expanded", "true");
-    } catch {
-      report("Не удалось загрузить QR-код подписки.");
-    } finally {
-      qr.disabled = false;
-    }
-  };
-
-  actions(row, copy, qr);
-  row.append(preview);
+  const controls = element("div", undefined, "sub-actions-grid");
+  controls.append(
+    copy,
+    ...subscriptionQrControls(record.email, "clients/" + record.id + "/qr", record.subscriptionUrl),
+  );
+  row.append(controls);
 }
 
 async function openCard(id, name) {
@@ -283,7 +235,9 @@ async function addClient() {
     field(form, "Контактный email (необязательно)", contact, "contactEmail", false);
     const submit = element("button", "Создать клиента");
     submit.type = "submit";
-    actions(form, submit, cancel);
+    const formActions = element("div", undefined, "wizard-actions");
+    formActions.append(submit, cancel);
+    form.append(formActions);
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled || active !== screen) return;

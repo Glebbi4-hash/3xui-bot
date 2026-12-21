@@ -266,7 +266,6 @@ form label input, form label select { color: #f0e2f5; }
 form button { margin-top: 2px; }
 .lines { white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
-.actions > button:first-child:has(.btn-primary), .sub-card .actions > .btn-primary { flex: 1 1 160px; }
 .sub-actions-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -355,16 +354,6 @@ form button { margin-top: 2px; }
 .subscription-status[data-status=expired] { background: #ffd085; color: #4a2d04; }
 .subscription-status[data-status=paused] { background: #ffaaa0; color: #532120; }
 
-/* QR Preview Box */
-.qr-preview {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--divider);
-}
 .qr-status { text-align: center; font-size: 12px; color: var(--muted); }
 .qr-modal-backdrop {
   position: fixed;
@@ -702,17 +691,14 @@ details[open] > summary::after {
 .client-inbound-choice input { appearance: auto; width: 17px; height: 17px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); flex-shrink: 0; }
 .client-inbounds .client-inbound-preview, .client-inbounds .client-inbound-message { margin: 5px 0; color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.record-settings, .record-settings-extra {
+.record-settings-group {
   margin-top: 10px;
-  border: 1px solid var(--divider);
-  border-radius: 11px;
   background: var(--surface-soft);
-  padding: 0 10px 6px;
+  border-color: var(--divider);
+  border-radius: 12px;
 }
-.record-settings > summary, .record-settings-extra > summary {
-  font-weight: 700;
-  font-size: 13px;
-  padding: 9px 22px 9px 0;
+.record-settings-group .compact-acc-body {
+  padding: 0 11px 10px;
 }
 .record-settings .record-setting-row {
   display: flex;
