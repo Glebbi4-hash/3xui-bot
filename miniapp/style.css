@@ -346,20 +346,6 @@ form button { margin-top: 2px; }
   border-top: 1px solid var(--divider);
 }
 .qr-status { text-align: center; font-size: 12px; color: var(--muted); }
-[data-qr-download] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  padding: 7px 13px;
-  border: 1px solid var(--accent);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 700;
-  text-decoration: none;
-}
 
 /* Unified Grouped Accordions & Custom Mint Chevrons (no native ▶ anywhere) */
 details { margin-top: 8px; }

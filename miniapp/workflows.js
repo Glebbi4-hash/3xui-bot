@@ -71,10 +71,10 @@ async function privateAsset(path) {
   return result.blob();
 }
 
-function subscriptionQrControls(parent, path) {
+function subscriptionQrControls(parent, path, subscriptionUrl = "") {
   const status = element("small", undefined, "qr-status");
   status.setAttribute("role", "status");
-  const save = button("Сохранить QR-код", saveQr);
+  const shareBtn = button("Поделиться", shareQr);
   const view = button("QR", showQr);
   view.setAttribute("aria-label", "Показать QR-код");
   const preview = element("div", undefined, "qr-preview");
@@ -111,7 +111,7 @@ function subscriptionQrControls(parent, path) {
         image.alt = "QR-код подписки";
         image.onload = image.onerror = () => URL.revokeObjectURL(url);
         image.src = url;
-        preview.append(image, save, status);
+        preview.append(image, shareBtn, status);
         parent.append(preview);
         rendered = true;
       }
@@ -124,46 +124,56 @@ function subscriptionQrControls(parent, path) {
     }
   }
 
-  async function saveQr() {
+  async function shareQr() {
     if (!png) {
-      save.disabled = true;
+      shareBtn.disabled = true;
       status.textContent = "Подготавливаем QR-код…";
       try {
         await prepare();
-        status.textContent = "QR-код готов. Нажмите «Сохранить QR-код» ещё раз.";
+        status.textContent = "QR-код готов. Нажмите «Поделиться» ещё раз.";
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        save.disabled = false;
+        shareBtn.disabled = false;
       }
       return;
     }
-    save.disabled = true;
+    shareBtn.disabled = true;
     status.textContent = "";
     try {
       const file = new File([png], "glebot-qr.png", {type:"image/png"});
-      if (navigator.canShare?.({files:[file]}) && typeof navigator.share === "function") {
-        try {
-          await navigator.share({files:[file]});
-          return;
-        } catch (error) {
-          if (error.name === "AbortError") return;
+      if (typeof navigator.share === "function") {
+        if (!navigator.canShare || navigator.canShare({files:[file]})) {
+          try {
+            await navigator.share({files:[file], title:"QR-код подписки"});
+            return;
+          } catch (error) {
+            if (error.name === "AbortError") return;
+          }
+        }
+        if (subscriptionUrl) {
+          try {
+            await navigator.share({title:"Подписка GleBot", url:subscriptionUrl});
+            return;
+          } catch (error) {
+            if (error.name === "AbortError") return;
+          }
         }
       }
-      const url = URL.createObjectURL(file);
-      const link = element("a");
-      link.href = url;
-      link.download = file.name;
-      link.textContent = "Скачать PNG";
-      const previous = preview.querySelector("[data-qr-download]");
-      if (previous) previous.remove();
-      link.dataset.qrDownload = "";
-      preview.append(link);
-      link.click();
-      setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 120000);
-      status.textContent = "Если файл сохранился в «Загрузки», откройте его и сохраните в фотогалерею.";
+      if (subscriptionUrl && typeof tg?.openTelegramLink === "function") {
+        tg.openTelegramLink("https://t.me/share/url?url=" + encodeURIComponent(subscriptionUrl));
+        return;
+      }
+      if (typeof ClipboardItem === "function" && navigator.clipboard?.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({"image/png": png})]);
+          status.textContent = "QR-код скопирован — вставьте его в нужный чат.";
+          return;
+        } catch {}
+      }
+      status.textContent = "Поделиться на этом устройстве недоступно. Скопируйте ссылку выше.";
     } finally {
-      save.disabled = false;
+      shareBtn.disabled = false;
     }
   }
 
@@ -753,7 +763,7 @@ async function userHome(showRequests = false) {
       head.append(element("h2", row.email), subscriptionStatusBadge(row));
       item.append(head, subscriptionSummary(row, {includeBadge: false}));
       const controls = [];
-      if (row.subscriptionUrl) controls.push(copyButton(item, row.subscriptionUrl), ...subscriptionQrControls(item, "me/subscriptions/" + row.id + "/qr"));
+      if (row.subscriptionUrl) controls.push(copyButton(item, row.subscriptionUrl), ...subscriptionQrControls(item, "me/subscriptions/" + row.id + "/qr", row.subscriptionUrl));
       if (row.expiryTime) controls.push(button("Продлить", () => renew(row, data)));
       if (controls.length) actions(item, ...controls);
       page.add(item);
@@ -1031,7 +1041,7 @@ function openConnectGuide() {
     const steps = element("ol", undefined, "connect-steps");
     for (const step of [
       platform.install,
-      "В «Личном кабинете» скопируйте ссылку подписки или сохраните QR-код.",
+      "В «Личном кабинете» скопируйте ссылку подписки или поделитесь QR-кодом.",
       "Откройте приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
       "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
     ]) steps.append(element("li", step));
