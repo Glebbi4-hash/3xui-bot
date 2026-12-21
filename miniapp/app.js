@@ -134,7 +134,7 @@ function addSubscriptionClipboard(row, record, active) {
     if (active === screen) notice.textContent = text;
   };
 
-  const copy = element("button", "Копировать подписку");
+  const copy = element("button", "Копировать подписку", "btn-primary");
   copy.type = "button";
   copy.onclick = async () => {
     try {
@@ -145,8 +145,9 @@ function addSubscriptionClipboard(row, record, active) {
     }
   };
 
-  const qr = element("button", "QR-код");
+  const qr = element("button", "QR");
   qr.type = "button";
+  qr.setAttribute("aria-label", "Показать QR-код");
   const preview = element("div", undefined, "qr-preview");
   preview.id = "admin-qr-" + record.id;
   preview.hidden = true;
@@ -210,15 +211,17 @@ async function openCard(id, name) {
     notice.textContent = "";
     const cards = element("div", undefined, "cards");
     for (const record of records) {
-      const row = element("article", undefined, "record");
+      const row = element("article", undefined, "record sub-card");
+      const head = element("div", undefined, "sub-head");
       const summary = element("div", undefined, "record-summary");
       function updateSummary() {
+        head.replaceChildren(element("h2", record.email), subscriptionStatusBadge(record));
         const meta = [record.group || "Без группы", record.contactEmail && ("Email: " + record.contactEmail)]
           .filter(Boolean).join(" · ");
-        summary.replaceChildren(element("p", meta), subscriptionSummary(record));
+        summary.replaceChildren(element("p", meta, "sub-meta"), subscriptionSummary(record, {includeBadge: false}));
       }
       updateSummary();
-      row.append(element("h2", record.email), summary);
+      row.append(head, summary);
       if (record.subscriptionUrl) {
         addSubscriptionClipboard(row, record, active);
       }

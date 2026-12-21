@@ -109,6 +109,7 @@ def application(config, bot=None):
             "index.html", "app.js", "workflows.js", "style.css", "broadcast-planet.png",
             "clients-gromozeka.png", "queue-govorun.png", "server-robot.png",
             "help-robot.png", "access-robot-govorun.png", "subscriptions-gromozeka.png",
+            "onest-cyrillic.woff2", "onest-latin.woff2",
         ):
             raise web.HTTPNotFound()
         return web.FileResponse(ASSETS / name)
@@ -207,7 +208,7 @@ def application(config, bot=None):
     app = web.Application(middlewares=[protect], client_max_size=16 * 1024)
     app.add_routes([
         web.get("/", assets),
-        web.get(r"/{name:app\.js|workflows\.js|style\.css|[a-z-]+\.png}", assets),
+        web.get(r"/{name:app\.js|workflows\.js|style\.css|[a-z-]+\.(?:png|woff2)}", assets),
         web.get("/api/clients", directory), web.get(r"/api/clients/{id:\d+}", card),
         web.get(r"/api/clients/{id:\d+}/qr", subscription_qr),
         web.get(r"/api/me/subscriptions/{id:\d+}/qr", subscription_qr),

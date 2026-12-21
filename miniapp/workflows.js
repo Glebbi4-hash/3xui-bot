@@ -72,10 +72,11 @@ async function privateAsset(path) {
 }
 
 function subscriptionQrControls(parent, path) {
-  const status = element("small");
+  const status = element("small", undefined, "qr-status");
   status.setAttribute("role", "status");
   const save = button("Сохранить QR-код", saveQr);
-  const view = button("QR-код", showQr);
+  const view = button("QR", showQr);
+  view.setAttribute("aria-label", "Показать QR-код");
   const preview = element("div", undefined, "qr-preview");
   preview.id = "user-qr-" + path.replace(/\W+/g, "-");
   preview.hidden = true;
@@ -110,14 +111,14 @@ function subscriptionQrControls(parent, path) {
         image.alt = "QR-код подписки";
         image.onload = image.onerror = () => URL.revokeObjectURL(url);
         image.src = url;
-        preview.append(image);
+        preview.append(image, save, status);
         parent.append(preview);
         rendered = true;
       }
       preview.hidden = false;
       view.setAttribute("aria-expanded", "true");
     } catch (error) {
-      status.textContent = error.message;
+      notice.textContent = error.message;
     } finally {
       view.disabled = false;
     }
@@ -154,10 +155,10 @@ function subscriptionQrControls(parent, path) {
       link.href = url;
       link.download = file.name;
       link.textContent = "Скачать PNG";
-      const previous = parent.querySelector("[data-qr-download]");
+      const previous = preview.querySelector("[data-qr-download]");
       if (previous) previous.remove();
       link.dataset.qrDownload = "";
-      parent.append(link);
+      preview.append(link);
       link.click();
       setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 120000);
       status.textContent = "Если файл сохранился в «Загрузки», откройте его и сохраните в фотогалерею.";
@@ -167,11 +168,11 @@ function subscriptionQrControls(parent, path) {
   }
 
   prepare().catch(() => {});
-  return [view, save, status];
+  return [view];
 }
 
 function copyButton(parent, value) {
-  return button("Копировать ссылку", async () => {
+  const btn = button("Копировать ссылку", async () => {
     try {
       await navigator.clipboard.writeText(value);
       notice.textContent = "Ссылка скопирована.";
@@ -183,6 +184,8 @@ function copyButton(parent, value) {
       input.select();
     }
   });
+  btn.classList.add("btn-primary");
+  return btn;
 }
 
 function addInboundField(parent, record, clientId) {
@@ -507,78 +510,294 @@ function formatStamp(value) {
   }).format(ms) + " МСК";
 }
 
-function subscriptionSummary(row) {
+function subscriptionStatusBadge(row) {
   const state = !row.enable ? "paused" : row.expiryTime > 0 && row.expiryTime <= Date.now() ? "expired" : "active";
+  const badge = element("span", {active:"Активна", expired:"Срок истёк", paused:"Приостановлена"}[state], "subscription-status");
+  badge.dataset.status = state;
+  return badge;
+}
+
+function kvRow(label, value, accent = false) {
+  const row = element("div", undefined, "kv-row");
+  row.append(
+    element("span", label, "kv-label"),
+    element("span", String(value), accent ? "kv-val kv-accent" : "kv-val"),
+  );
+  return row;
+}
+
+function subscriptionSummary(row, {includeBadge = true} = {}) {
   const expiry = row.expiryTime > 0 ? new Intl.DateTimeFormat("ru", {timeZone:"Europe/Moscow"}).format(row.expiryTime)
     : row.expiryTime < 0 ? "с первого подключения" : "бессрочно";
   const item = element("div", undefined, "record-summary");
-  const badge = element("span", {active:"Активна", expired:"Срок истёк", paused:"Приостановлена"}[state], "subscription-status");
-  badge.dataset.status = state;
-  item.append(badge,
-    element("p", "Срок: " + expiry + "\nУстройства: " + (row.limitIp || "без лимита"), "lines"));
+  if (includeBadge) item.append(subscriptionStatusBadge(row));
+  const list = element("div", undefined, "kv-list");
+  list.append(
+    kvRow("Срок действия", expiry),
+    kvRow("Устройства", row.limitIp || "без лимита"),
+  );
   if (row.traffic) {
     const {total, month, monthSince, monthMixed} = row.traffic;
     const since = monthSince ? new Intl.DateTimeFormat("ru", {
-      timeZone:"Europe/Moscow", day:"numeric", month:"long",
+      timeZone:"Europe/Moscow", day:"numeric", month:"short",
     }).format(monthSince * 1000) : "";
     const monthly = month === null ? "данные собираются" : serverBytes(month) +
-      (monthMixed ? " (за доступный период)" : since ? " (учёт с " + since + ")" : "");
-    item.append(element("p", "Трафик за всё время: " + serverBytes(total) +
-      "\nТрафик за текущий месяц: " + monthly, "lines"));
+      (monthMixed ? " · доступный период" : since ? " · с " + since : "");
+    list.append(
+      kvRow("Трафик за месяц", monthly),
+      kvRow("Трафик за всё время", serverBytes(total), true),
+    );
   }
+  item.append(list);
   return item;
+}
+
+function accSummary(title, count) {
+  const summary = element("summary");
+  summary.append(element("span", title));
+  if (count !== undefined && count !== null) {
+    const meta = element("span", undefined, "acc-meta");
+    meta.append(element("span", String(count), "acc-count"));
+    summary.append(meta);
+  }
+  return summary;
+}
+
+function openAccessWizard(initialEmail = "") {
+  const page = view("Новая подписка");
+  const wizardState = {
+    step: 1,
+    name: "",
+    email: initialEmail || "",
+    devices: 3,
+    days: 30,
+  };
+  const cardEl = element("article", undefined, "record wizard-card");
+  const stepsBar = element("div", undefined, "wizard-steps");
+  const body = element("div", undefined, "wizard-body");
+  cardEl.append(stepsBar, body);
+  page.add(cardEl);
+
+  const termMap = new Map(accessTerms);
+  const shortTerms = [[30,"1 мес"],[90,"3 мес"],[180,"6 мес"],[365,"1 год"],[0,"Бессрочно"]];
+
+  function renderStepsBar() {
+    stepsBar.replaceChildren(...[1, 2, 3].map(n => {
+      const seg = element("span", undefined, "wizard-step-bar");
+      if (n <= wizardState.step) seg.dataset.active = "true";
+      return seg;
+    }));
+  }
+
+  function validNameText(value) {
+    const t = value.trim();
+    return t.length >= 2 && t.length <= 48 && /^[A-Za-z .'-]+$/.test(t) && /[A-Za-z]/.test(t);
+  }
+
+  function renderStep() {
+    if (!page.active()) return;
+    renderStepsBar();
+    body.replaceChildren();
+
+    if (wizardState.step === 1) {
+      const head = element("div", undefined, "wizard-head");
+      head.append(
+        element("h2", "Ваши данные"),
+        element("small", "Шаг 1 из 3 · Чтобы владелец сервиса мог вас узнать"),
+      );
+      const form = element("form", undefined, "wizard-form");
+      const nameInput = element("input");
+      nameInput.maxLength = 48;
+      nameInput.autocapitalize = "words";
+      nameInput.placeholder = "Alex Petrov";
+      nameInput.value = wizardState.name;
+      field(form, "Имя (латиницей)", nameInput, "name");
+      const nameErr = element("small", undefined, "field-error");
+      nameErr.hidden = true;
+      form.append(nameErr);
+
+      const emailInput = element("input");
+      emailInput.type = "email";
+      emailInput.maxLength = 120;
+      emailInput.autocapitalize = "none";
+      emailInput.placeholder = "name@example.com";
+      emailInput.value = wizardState.email;
+      field(form, "Контактный email", emailInput, "email");
+      form.append(element("small", "Резервный канал связи, если Telegram будет недоступен."));
+      const emailErr = element("small", undefined, "field-error");
+      emailErr.hidden = true;
+      form.append(emailErr);
+
+      nameInput.oninput = () => { wizardState.name = nameInput.value; nameErr.hidden = true; };
+      emailInput.oninput = () => { wizardState.email = emailInput.value; emailErr.hidden = true; };
+
+      const cancelBtn = button("Отмена", () => userHome());
+      const nextBtn = element("button", "Далее", "btn-primary");
+      nextBtn.type = "submit";
+      const row = element("div", undefined, "wizard-actions");
+      row.append(cancelBtn, nextBtn);
+      form.append(row);
+
+      form.onsubmit = event => {
+        event.preventDefault();
+        const nameOk = validNameText(nameInput.value);
+        const emailOk = validEmail(emailInput.value);
+        nameErr.textContent = nameOk ? "" : "Введите имя латиницей (от 2 до 48 знаков).";
+        nameErr.hidden = nameOk;
+        emailErr.textContent = emailOk ? "" : "Введите корректный email.";
+        emailErr.hidden = emailOk;
+        if (!nameOk || !emailOk) return;
+        wizardState.name = nameInput.value.trim();
+        wizardState.email = emailInput.value.trim().toLowerCase();
+        wizardState.step = 2;
+        renderStep();
+      };
+      body.append(head, form);
+    } else if (wizardState.step === 2) {
+      const head = element("div", undefined, "wizard-head");
+      head.append(
+        element("h2", "Параметры подписки"),
+        element("small", "Шаг 2 из 3 · Выберите устройства и желаемый срок"),
+      );
+      const devGroup = element("div", undefined, "wizard-group");
+      devGroup.append(element("div", "Количество устройств", "wizard-label"));
+      const devPills = element("div", undefined, "wizard-pills cols-4");
+      for (const d of [1, 2, 3, 5]) {
+        const pill = button(String(d), () => { wizardState.devices = d; renderStep(); });
+        pill.className = "wizard-pill tabular";
+        pill.setAttribute("aria-pressed", String(wizardState.devices === d));
+        devPills.append(pill);
+      }
+      devGroup.append(devPills);
+
+      const termGroup = element("div", undefined, "wizard-group");
+      termGroup.append(element("div", "Срок подписки", "wizard-label"));
+      const termPills = element("div", undefined, "wizard-pills cols-3");
+      for (const [val, lbl] of shortTerms) {
+        const pill = button(lbl, () => { wizardState.days = val; renderStep(); });
+        pill.className = "wizard-pill";
+        pill.setAttribute("aria-pressed", String(wizardState.days === val));
+        termPills.append(pill);
+      }
+      termGroup.append(termPills);
+
+      const backBtn = button("Назад", () => { wizardState.step = 1; renderStep(); });
+      const nextBtn = button("Далее", () => { wizardState.step = 3; renderStep(); });
+      nextBtn.className = "btn-primary";
+      const row = element("div", undefined, "wizard-actions");
+      row.append(backBtn, nextBtn);
+      body.append(head, devGroup, termGroup, row);
+    } else {
+      const head = element("div", undefined, "wizard-head");
+      head.append(
+        element("h2", "Проверьте заявку"),
+        element("small", "Шаг 3 из 3 · После отправки её рассмотрит администратор"),
+      );
+      const summary = element("div", undefined, "kv-list wizard-summary");
+      summary.append(
+        kvRow("Имя", wizardState.name),
+        kvRow("Email", wizardState.email),
+        kvRow("Устройства", wizardState.devices),
+        kvRow("Срок", termMap.get(wizardState.days) || "—", true),
+      );
+      const backBtn = button("Назад", () => { wizardState.step = 2; renderStep(); });
+      const submitBtn = button("Отправить заявку", () => {
+        submitOperation(submitBtn, "me/requests", {
+          name: wizardState.name,
+          email: wizardState.email,
+          devices: wizardState.devices,
+          days: wizardState.days,
+        }, async result => {
+          if (!page.active()) return;
+          await userHome(true);
+          notice.textContent = "Заявка №" + result.id + " отправлена.";
+        });
+      });
+      submitBtn.className = "btn-primary";
+      const row = element("div", undefined, "wizard-actions");
+      row.append(backBtn, submitBtn);
+      body.append(head, summary, row);
+    }
+  }
+
+  renderStep();
 }
 
 async function userHome(showRequests = false) {
   const page = view("Мои подписки");
+  const newBtn = byId("new");
+  newBtn.textContent = "+ Доступ";
+  newBtn.hidden = false;
+  newBtn.disabled = true;
   page.report("Загружаем подписки…");
   try {
     const data = await api("me/subscriptions");
+    if (!page.active()) return;
     page.report("");
-    if (!data.subscriptions.length) page.add(card("Подписки", "У вас пока нет подписок."));
+    newBtn.disabled = false;
+    newBtn.onclick = () => openAccessWizard(data.contactEmail || "");
+
+    if (!data.subscriptions.length) {
+      const empty = card("Подписки", "У вас пока нет активных подписок.");
+      const reqBtn = button("Запросить доступ", () => openAccessWizard(data.contactEmail || ""));
+      reqBtn.className = "btn-primary";
+      actions(empty, reqBtn);
+      page.add(empty);
+    }
     for (const row of data.subscriptions) {
-      const item = element("article", undefined, "record");
-      item.append(element("h2", row.email), subscriptionSummary(row));
-      if (row.subscriptionUrl) actions(item, copyButton(item, row.subscriptionUrl), ...subscriptionQrControls(item, "me/subscriptions/" + row.id + "/qr"));
-      if (row.expiryTime) actions(item, button("Продлить", () => renew(row, data)));
+      const item = element("article", undefined, "record sub-card");
+      const head = element("div", undefined, "sub-head");
+      head.append(element("h2", row.email), subscriptionStatusBadge(row));
+      item.append(head, subscriptionSummary(row, {includeBadge: false}));
+      const controls = [];
+      if (row.subscriptionUrl) controls.push(copyButton(item, row.subscriptionUrl), ...subscriptionQrControls(item, "me/subscriptions/" + row.id + "/qr"));
+      if (row.expiryTime) controls.push(button("Продлить", () => renew(row, data)));
+      if (controls.length) actions(item, ...controls);
       page.add(item);
     }
-    page.add(contactEmailSection(page, data.contactEmail || "", data.subscriptions.length > 0));
-    page.add(accessForm(page, data.contactEmail || ""));
-    if (data.requests.length) {
-      const history = element("details", undefined, "server-panel broadcast-section");
-      history.open = showRequests === true;
-      history.append(element("summary", "Мои заявки · " + data.requests.length));
-      for (const item of data.requests) {
-        const created = formatStamp(item.created_at);
-        history.append(card("Заявка №" + item.id,
-          (statuses[item.status] || item.status) + requestedTerm(item) + (created ? "\n" + created : "")));
-      }
-      page.add(history);
-    }
-    if (data.payments.length) {
-      const history = element("details", undefined, "server-panel broadcast-section");
-      history.open = showRequests !== true && data.payments.some(item => item.status === "pending");
-      history.append(element("summary", "История платежей · " + data.payments.length));
-      for (const item of data.payments) {
-        const created = formatStamp(item.created_at);
-        const entry = card("Взнос №" + item.id,
-          item.amount + " ₽ · " + (statuses[item.status] || item.status) + (created ? "\n" + created : ""));
-        if (item.status === "pending") {
-          const open = button("Открыть платёж", () => openPayment(item.id));
-          const cancel = button("Отменить", async () => {
-            if (await confirmAction("Отменить взнос №" + item.id + "?")) {
-              await submitOperation(cancel, "me/payments/" + item.id, {action: "cancel"}, () => userHome());
-            }
-          });
-          actions(entry, open, cancel);
+
+    if (data.requests.length || data.payments.length) {
+      const group = element("div", undefined, "compact-group");
+      if (data.requests.length) {
+        const history = element("details", undefined, "compact-acc");
+        history.open = showRequests === true;
+        history.append(accSummary("Мои заявки", data.requests.length));
+        const inner = element("div", undefined, "compact-acc-body");
+        for (const item of data.requests) {
+          const created = formatStamp(item.created_at);
+          inner.append(card("Заявка №" + item.id,
+            (statuses[item.status] || item.status) + requestedTerm(item) + (created ? "\n" + created : "")));
         }
-        history.append(entry);
+        history.append(inner);
+        group.append(history);
       }
-      page.add(history);
+      if (data.payments.length) {
+        const history = element("details", undefined, "compact-acc");
+        history.open = showRequests !== true && data.payments.some(item => item.status === "pending");
+        history.append(accSummary("История платежей", data.payments.length));
+        const inner = element("div", undefined, "compact-acc-body");
+        for (const item of data.payments) {
+          const created = formatStamp(item.created_at);
+          const entry = card("Взнос №" + item.id,
+            item.amount + " ₽ · " + (statuses[item.status] || item.status) + (created ? "\n" + created : ""));
+          if (item.status === "pending") {
+            const open = button("Открыть платёж", () => openPayment(item.id));
+            const cancel = button("Отменить", async () => {
+              if (await confirmAction("Отменить взнос №" + item.id + "?")) {
+                await submitOperation(cancel, "me/payments/" + item.id, {action: "cancel"}, () => userHome());
+              }
+            });
+            actions(entry, open, cancel);
+          }
+          inner.append(entry);
+        }
+        history.append(inner);
+        group.append(history);
+      }
+      page.add(group);
     }
   } catch (error) {
-    page.report(error.message);
+    if (page.active()) page.report(error.message);
   }
 }
 
@@ -781,8 +1000,9 @@ async function help() {
     const hasSubscriptions = Array.isArray(data.subscriptions) && data.subscriptions.length > 0;
     if (hasSubscriptions) {
       byId("title").textContent = "Подключение и помощь";
-      const setup = element("details", undefined, "server-panel broadcast-section");
-      setup.append(element("summary", "Подключение устройств"));
+      const group = element("div", undefined, "compact-group");
+      const setup = element("details", undefined, "compact-acc");
+      setup.append(accSummary("Подключение устройств"));
       const platforms = [
         {
           name: "iOS",
@@ -798,21 +1018,28 @@ async function help() {
           ],
         },
       ];
+      const inner = element("div", undefined, "compact-acc-body");
       for (const platform of platforms) {
         const section = element("details", undefined, "record-settings");
-        section.append(element("summary", platform.name));
+        section.append(accSummary(platform.name));
         const steps = element("ol");
         for (const step of [
           platform.install,
-          "В GleBot App откройте «Мои подписки» и скопируйте ссылку или сохраните QR-код в фотогалерею устройства.",
+          "В GleBot App откройте «Мои подписки» и скопируйте ссылку или сохраните QR-код.",
           "Откройте установленное приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
           "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
         ]) steps.append(element("li", step));
         section.append(steps);
-        actions(section, ...platform.apps.map(([label, url]) => button(label, () => tg.openLink(url))));
-        setup.append(section);
+        actions(section, ...platform.apps.map(([label, url]) => {
+          const b = button(label, () => tg.openLink(url));
+          if (label.includes("OneOk") || label.includes("Google Play")) b.classList.add("btn-primary");
+          return b;
+        }));
+        inner.append(section);
       }
-      page.add(setup);
+      setup.append(inner);
+      group.append(setup);
+      page.add(group);
     }
     const rules = card("Правила клуба", data.rules);
     rules.append(button("Написать администратору", () => tg.openTelegramLink("https://t.me/" + data.support)));
@@ -1381,14 +1608,8 @@ function tab(key, title, action) {
 
 async function launch() {
   byId("new").disabled = true;
+  byId("new").hidden = true;
   tg?.BackButton?.hide();
-  if (typeof tg?.close === "function") {
-    const close = button("×", () => tg.close());
-    close.className = "miniapp-close";
-    close.setAttribute("aria-label", "Закрыть Mini App");
-    close.title = "Закрыть Mini App";
-    byId("toolbar").querySelector(".heading").append(close);
-  }
   tg?.ready();
   tg?.expand();
   notice.textContent = "Загружаем приложение…";
@@ -1404,6 +1625,7 @@ async function launch() {
     tab("server", "Сервер", server);
     sections.firstElementChild.setAttribute("aria-current", "page");
     await load(true);
+    byId("new").hidden = false;
     byId("new").disabled = false;
     notice.textContent = "";
   } else {
