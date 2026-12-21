@@ -771,42 +771,55 @@ function renew(row, data) {
   page.add(item);
 }
 
-function help() {
-  const page = view("Подключение и помощь");
-  const setup = element("details", undefined, "server-panel broadcast-section");
-  setup.append(element("summary", "Подключение устройств"));
-  const platforms = [
-    {
-      name: "iOS",
-      install: "Установите приложение на iPhone или iPad из App Store.",
-      apps: [["OneOk в App Store", "https://apps.apple.com/ru/app/oneok/id6823981386"]],
-    },
-    {
-      name: "Android",
-      install: "Установите приложение на устройство Android из Google Play.",
-      apps: [["OneOk VPN в Google Play", "https://play.google.com/store/apps/details?id=com.oneok.connecto"]],
-    },
-  ];
-  for (const platform of platforms) {
-    const section = element("details", undefined, "record-settings");
-    section.append(element("summary", platform.name));
-    const steps = element("ol");
-    for (const step of [
-      platform.install,
-      "В GleBot App откройте «Мои подписки» и скопируйте ссылку или сохраните QR-код в фотогалерею устройства.",
-      "Откройте установленное приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
-      "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
-    ]) steps.append(element("li", step));
-    section.append(steps);
-    actions(section, ...platform.apps.map(([label, url]) => button(label, () => tg.openLink(url))));
-    setup.append(section);
-  }
-  page.add(setup);
-  api("me/subscriptions").then(data => {
+async function help() {
+  const page = view("Помощь");
+  page.report("Загружаем раздел…");
+  try {
+    const data = await api("me/subscriptions");
+    if (!page.active()) return;
+    page.report("");
+    const hasSubscriptions = Array.isArray(data.subscriptions) && data.subscriptions.length > 0;
+    if (hasSubscriptions) {
+      byId("title").textContent = "Подключение и помощь";
+      const setup = element("details", undefined, "server-panel broadcast-section");
+      setup.append(element("summary", "Подключение устройств"));
+      const platforms = [
+        {
+          name: "iOS",
+          install: "Установите OneOk на iPhone или iPad из российского App Store.",
+          apps: [["OneOk в App Store", "https://apps.apple.com/ru/app/oneok/id6823981386"]],
+        },
+        {
+          name: "Android",
+          install: "Установите Happ на устройство Android из Google Play или скачайте официальный APK с GitHub.",
+          apps: [
+            ["Happ в Google Play", "https://play.google.com/store/apps/details?id=com.happproxy"],
+            ["Happ APK (GitHub)", "https://github.com/Happ-proxy/happ-android/releases/latest"],
+          ],
+        },
+      ];
+      for (const platform of platforms) {
+        const section = element("details", undefined, "record-settings");
+        section.append(element("summary", platform.name));
+        const steps = element("ol");
+        for (const step of [
+          platform.install,
+          "В GleBot App откройте «Мои подписки» и скопируйте ссылку или сохраните QR-код в фотогалерею устройства.",
+          "Откройте установленное приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
+          "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
+        ]) steps.append(element("li", step));
+        section.append(steps);
+        actions(section, ...platform.apps.map(([label, url]) => button(label, () => tg.openLink(url))));
+        setup.append(section);
+      }
+      page.add(setup);
+    }
     const rules = card("Правила клуба", data.rules);
     rules.append(button("Написать администратору", () => tg.openTelegramLink("https://t.me/" + data.support)));
     page.add(rules);
-  }).catch(error => page.report(error.message));
+  } catch (error) {
+    if (page.active()) page.report(error.message);
+  }
 }
 
 async function approveForm(row) {
