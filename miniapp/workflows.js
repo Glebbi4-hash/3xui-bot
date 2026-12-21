@@ -564,6 +564,7 @@ function accSummary(title, count) {
 }
 
 function openAccessWizard(initialEmail = "") {
+  document.documentElement.dataset.section = "subscriptions";
   const page = view("Новая подписка");
   const wizardState = {
     step: 1,
@@ -724,7 +725,8 @@ function openAccessWizard(initialEmail = "") {
 }
 
 async function userHome(showRequests = false) {
-  const page = view("Мои подписки");
+  document.documentElement.dataset.section = "subscriptions";
+  const page = view("Личный кабинет");
   const newBtn = byId("new");
   newBtn.textContent = "+ Доступ";
   newBtn.hidden = false;
@@ -737,7 +739,8 @@ async function userHome(showRequests = false) {
     newBtn.disabled = false;
     newBtn.onclick = () => openAccessWizard(data.contactEmail || "");
 
-    if (!data.subscriptions.length) {
+    const hasSubscriptions = Array.isArray(data.subscriptions) && data.subscriptions.length > 0;
+    if (!hasSubscriptions) {
       const empty = card("Подписки", "У вас пока нет активных подписок.");
       const reqBtn = button("Запросить доступ", () => openAccessWizard(data.contactEmail || ""));
       reqBtn.className = "btn-primary";
@@ -796,6 +799,16 @@ async function userHome(showRequests = false) {
       }
       page.add(group);
     }
+
+    const footer = element("div", undefined, "client-footer-actions");
+    if (hasSubscriptions) {
+      footer.append(button("Как подключить", () => openConnectGuide()));
+    }
+    footer.append(
+      button("Правила", () => openRulesView(data)),
+      button("Поддержка", () => tg.openTelegramLink("https://t.me/" + data.support)),
+    );
+    page.add(footer);
   } catch (error) {
     if (page.active()) page.report(error.message);
   }
@@ -990,63 +1003,63 @@ function renew(row, data) {
   page.add(item);
 }
 
-async function help() {
-  const page = view("Помощь");
-  page.report("Загружаем раздел…");
-  try {
-    const data = await api("me/subscriptions");
-    if (!page.active()) return;
-    page.report("");
-    const hasSubscriptions = Array.isArray(data.subscriptions) && data.subscriptions.length > 0;
-    if (hasSubscriptions) {
-      byId("title").textContent = "Подключение и помощь";
-      const group = element("div", undefined, "compact-group");
-      const setup = element("details", undefined, "compact-acc");
-      setup.append(accSummary("Подключение устройств"));
-      const platforms = [
-        {
-          name: "iOS",
-          install: "Установите OneOk на iPhone или iPad из российского App Store.",
-          apps: [["OneOk в App Store", "https://apps.apple.com/ru/app/oneok/id6823981386"]],
-        },
-        {
-          name: "Android",
-          install: "Установите Happ на устройство Android из Google Play или скачайте официальный APK с GitHub.",
-          apps: [
-            ["Happ в Google Play", "https://play.google.com/store/apps/details?id=com.happproxy"],
-            ["Happ APK (GitHub)", "https://github.com/Happ-proxy/happ-android/releases/latest"],
-          ],
-        },
-      ];
-      const inner = element("div", undefined, "compact-acc-body");
-      for (const platform of platforms) {
-        const section = element("details", undefined, "record-settings");
-        section.append(accSummary(platform.name));
-        const steps = element("ol");
-        for (const step of [
-          platform.install,
-          "В GleBot App откройте «Мои подписки» и скопируйте ссылку или сохраните QR-код.",
-          "Откройте установленное приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
-          "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
-        ]) steps.append(element("li", step));
-        section.append(steps);
-        actions(section, ...platform.apps.map(([label, url]) => {
-          const b = button(label, () => tg.openLink(url));
-          if (label.includes("OneOk") || label.includes("Google Play")) b.classList.add("btn-primary");
-          return b;
-        }));
-        inner.append(section);
-      }
-      setup.append(inner);
-      group.append(setup);
-      page.add(group);
-    }
-    const rules = card("Правила клуба", data.rules);
-    rules.append(button("Написать администратору", () => tg.openTelegramLink("https://t.me/" + data.support)));
-    page.add(rules);
-  } catch (error) {
-    if (page.active()) page.report(error.message);
+function openConnectGuide() {
+  document.documentElement.dataset.section = "help";
+  const page = view("Подключение устройств");
+  const back = button("← Назад в кабинет", () => userHome());
+  back.className = "client-back-btn";
+  page.add(back);
+
+  const platforms = [
+    {
+      name: "iOS (App Store РФ)",
+      install: "Установите OneOk на iPhone или iPad из российского App Store.",
+      apps: [["OneOk в App Store", "https://apps.apple.com/ru/app/oneok/id6823981386"]],
+    },
+    {
+      name: "Android",
+      install: "Установите Happ на устройство Android из Google Play или скачайте официальный APK с GitHub.",
+      apps: [
+        ["Happ в Google Play", "https://play.google.com/store/apps/details?id=com.happproxy"],
+        ["Happ APK (GitHub)", "https://github.com/Happ-proxy/happ-android/releases/latest"],
+      ],
+    },
+  ];
+  for (const platform of platforms) {
+    const section = element("article", undefined, "record connect-card");
+    section.append(element("h2", platform.name));
+    const steps = element("ol", undefined, "connect-steps");
+    for (const step of [
+      platform.install,
+      "В «Личном кабинете» скопируйте ссылку подписки или сохраните QR-код.",
+      "Откройте приложение и добавьте подписку по ссылке или отсканируйте QR-код.",
+      "Выберите сервер и подключитесь. При первом запуске разрешите добавление VPN-конфигурации.",
+    ]) steps.append(element("li", step));
+    section.append(steps);
+    actions(section, ...platform.apps.map(([label, url]) => {
+      const b = button(label, () => tg.openLink(url));
+      if (label.includes("OneOk") || label.includes("Google Play")) b.classList.add("btn-primary");
+      return b;
+    }));
+    page.add(section);
   }
+}
+
+function openRulesView(data) {
+  document.documentElement.dataset.section = "help";
+  const page = view("Правила клуба");
+  const back = button("← Назад в кабинет", () => userHome());
+  back.className = "client-back-btn";
+  page.add(back);
+
+  const title = data.ruleVersion ? "Версия " + data.ruleVersion : "Правила клуба";
+  const rules = card(title, data.rules || "");
+  if (data.support) {
+    const supportBtn = button("Написать администратору", () => tg.openTelegramLink("https://t.me/" + data.support));
+    supportBtn.className = "btn-primary";
+    actions(rules, supportBtn);
+  }
+  page.add(rules);
 }
 
 async function approveForm(row) {
@@ -1616,8 +1629,9 @@ async function launch() {
   const profile = await api("profile");
   isAdmin = profile.admin;
   document.documentElement.dataset.theme = "retro";
-  sections.hidden = false;
+  document.documentElement.dataset.role = isAdmin ? "admin" : "client";
   if (isAdmin) {
+    sections.hidden = false;
     document.documentElement.dataset.section = "clients";
     tab("clients", "Клиенты", showDirectory);
     tab("queue", "Заявки", queue);
@@ -1629,9 +1643,9 @@ async function launch() {
     byId("new").disabled = false;
     notice.textContent = "";
   } else {
-    tab("subscriptions", "Мои подписки", userHome);
-    tab("help", "Помощь", help);
-    sections.firstElementChild.click();
+    sections.hidden = true;
+    document.documentElement.dataset.section = "subscriptions";
+    await userHome();
   }
 }
 

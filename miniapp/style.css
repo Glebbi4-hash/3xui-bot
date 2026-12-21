@@ -714,8 +714,52 @@ details[open] > summary::after {
 .broadcast-send:disabled { opacity: 0.52; }
 .subscription-access form, .broadcast-section .record { margin-top: 8px; }
 
+/* Client single-page Cabinet layout */
+:root[data-role=client] main {
+  padding-bottom: calc(22px + env(safe-area-inset-bottom));
+}
+:root[data-role=client] #notice {
+  bottom: calc(16px + env(safe-area-inset-bottom));
+}
+.client-footer-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 2px;
+}
+.client-footer-actions button {
+  min-height: 36px;
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.client-back-btn {
+  justify-self: start;
+  min-height: 32px;
+  padding: 4px 11px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.connect-card {
+  display: grid;
+  gap: 6px;
+}
+.connect-steps {
+  margin: 2px 0 4px;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+  display: grid;
+  gap: 5px;
+  line-height: 1.45;
+}
+
 @media (max-width: 360px) {
   .server-panel, .server-metric { padding: 10px; }
   .server-tabs button { font-size: 12px; }
   .wizard-pills.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .client-footer-actions button { font-size: 11.5px; padding: 6px 5px; }
 }
