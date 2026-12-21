@@ -818,7 +818,7 @@ async function userHome(showRequests = false) {
       }
       if (data.payments.length) {
         const history = element("details", undefined, "compact-acc");
-        history.open = showRequests !== true && data.payments.some(item => item.status === "pending");
+        history.open = false;
         history.append(accSummary("История платежей", data.payments.length));
         const inner = element("div", undefined, "compact-acc-body");
         for (const item of data.payments) {
